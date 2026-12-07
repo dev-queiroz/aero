@@ -1,0 +1,16 @@
+/.aero-venv/
+__pycache__/
+*.py[cod]
+/modelos/
+/referencias/
+/resultados/
+/aero-rede.local.json
+/studio-lentes.json
+/AERO.md
+/AERO-00*.md
+/AERO-REDE-DUPLA.md
+*.apk
+*.jks
+*.etl
+*.pcap
+*.pcapng

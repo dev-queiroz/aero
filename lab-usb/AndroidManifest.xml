@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.aero.labusb" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="32" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <queries><package android:name="com.tzh.wifi.wificam.activity" /></queries>
+    <application android:label="AERO Laboratorio USB" android:debuggable="true"
+        android:allowBackup="false">
+        <activity android:name=".ConsentActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".LabVpn" android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+        </service>
+    </application>
+</manifest>
