@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,7 @@ class BottomDisplacement:
     scale_metric: bool
     displacement_px: tuple[float, float]
     reason: str = ""
+    rotation_compensated: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,22 @@ class TriangulationResult:
     inliers: int
     scale_metric: bool = False
     reason: str = ""
+
+
+class RelocalizationConfirmer:
+    """Confirm one place candidate in at least 2 of the most recent 3 frames."""
+
+    def __init__(self, window=3, required=2):
+        if window < 1 or required < 1 or required > window:
+            raise ValueError("confirmation count must fit its positive window")
+        self.window, self.required = window, required
+        self.history = deque(maxlen=window)
+
+    def observe(self, candidate_id):
+        self.history.append(candidate_id)
+        if candidate_id is None:
+            return False
+        return sum(item == candidate_id for item in self.history) >= self.required
 
 
 class IncrementalVisualMapper:
@@ -74,6 +92,7 @@ class IncrementalVisualMapper:
         self._last_timestamp = -math.inf
         self._last_keyframe_pose = (0.0, 0.0, 0.0)
         self._reference_lost = False
+        self._place_confirmation = RelocalizationConfirmer()
         self.pose = np.zeros(3, dtype=np.float64)
         self.rotation_world_camera = np.eye(3, dtype=np.float64)
         self.source = None
@@ -139,7 +158,8 @@ class IncrementalVisualMapper:
             sample = MappingSample(frame_index, timestamp_s, tuple(self.pose), 1.0, source,
                                    True, True)
         else:
-            estimate = self.odometry.estimate(self._previous, gray, source=source)
+            estimate = self.odometry.estimate(self._previous, gray, source=source,
+                                              frame_interval_s=timestamp_s - self._last_timestamp)
             recovered = self._reference_lost and estimate.valid
             if not estimate.valid:
                 self._reference_lost = True
@@ -161,6 +181,9 @@ class IncrementalVisualMapper:
                     self.pose += world_delta * self.relative_step_units
                     self.rotation_world_camera = self.rotation_world_camera @ rotation.T
                     candidate = self._place_match(frame_index, descriptors)
+                    if not self._place_confirmation.observe(
+                            candidate["frame_index"] if candidate is not None else None):
+                        candidate = None
                     correction = np.zeros(3, dtype=np.float64)
                     relocalized_to = None
                     if candidate is not None:
@@ -236,20 +259,39 @@ class IncrementalVisualMapper:
         return path
 
 
-def bottom_camera_displacement(displacement_px, *, fx, fy, height_m=None):
-    """Convert nadir-camera optical flow to XY only with calibrated scale inputs."""
+def bottom_camera_displacement(displacement_px, *, fx, fy, height_m=None,
+                              rotation_rvec=None, point_px=None, principal_point=None):
+    """Convert planar nadir flow, optionally removing observed rotation flow."""
     dx, dy = map(float, displacement_px)
     if not all(math.isfinite(value) and value > 0 for value in (fx, fy)):
         raise ValueError("camera focal lengths must be finite and positive")
     if not math.isfinite(dx) or not math.isfinite(dy):
         raise ValueError("pixel displacement must be finite")
+    rotation_compensated = False
+    if rotation_rvec is not None:
+        vector = np.asarray(rotation_rvec, dtype=np.float64).reshape(3)
+        center = np.asarray(principal_point if principal_point is not None else (0., 0.),
+                            dtype=np.float64).reshape(2)
+        point = np.asarray(point_px if point_px is not None else center, dtype=np.float64).reshape(2)
+        if not np.isfinite(vector).all() or not np.isfinite(center).all() or not np.isfinite(point).all():
+            raise ValueError("rotation and image coordinates must be finite")
+        intrinsic = np.array([[fx, 0., center[0]], [0., fy, center[1]], [0., 0., 1.]])
+        rotation, _ = cv2.Rodrigues(vector)
+        ray = np.linalg.inv(intrinsic) @ np.array([point[0], point[1], 1.])
+        projected = intrinsic @ (rotation @ ray)
+        rotated_point = projected[:2] / max(abs(projected[2]), 1e-12)
+        dx -= float(rotated_point[0] - point[0])
+        dy -= float(rotated_point[1] - point[1])
+        rotation_compensated = True
     if height_m is None:
-        return BottomDisplacement(None, None, False, (dx, dy), "height_reference_required")
+        return BottomDisplacement(None, None, False, (dx, dy), "height_reference_required",
+                                  rotation_compensated)
     if not math.isfinite(height_m) or height_m <= 0:
         raise ValueError("known camera height must be positive")
     # Static ground moves opposite to the camera: d_ground = -height * d_pixel / focal.
     return BottomDisplacement(-height_m * dx / fx, -height_m * dy / fy, True,
-                              (dx, dy), "planar_ground_and_nadir_camera_assumed")
+                              (dx, dy), "planar_ground_and_nadir_camera_assumed",
+                              rotation_compensated)
 
 
 def triangulate_relative(points_a, points_b, intrinsic, min_points=12):

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from aero_vo_methods import estimate_adaptive
 
 
 @dataclass(frozen=True)
@@ -62,12 +63,20 @@ class MotionEstimate:
     scale_metric: bool = False
     source: str = "RECORDED"
     reason: str = ""
+    method: str = "orb"
+    geometry: str = "essential"
+    spatial_coverage: float = 0.0
+    parallax_px: float = 0.0
+    latency_ms: float = 0.0
 
 
 class VisualOdometry:
-    def __init__(self, calibration, min_inliers=12):
+    def __init__(self, calibration, min_inliers=12, method="adaptive"):
+        if method not in ("adaptive", "orb"):
+            raise ValueError("VO method must be adaptive or orb")
         self.calibration = calibration
         self.min_inliers = min_inliers
+        self.method = method
         self.orb = cv2.ORB_create(nfeatures=1400, scaleFactor=1.2, nlevels=8)
         self.matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
 
@@ -108,7 +117,7 @@ class VisualOdometry:
         return FlowEstimate(inliers >= 8, (float(transform[0, 2]), float(transform[1, 2])),
                             confidence, len(source), inliers)
 
-    def estimate(self, previous, current, source="RECORDED"):
+    def estimate(self, previous, current, source="RECORDED", frame_interval_s=1 / 22):
         if source not in ("RECORDED", "SIMULATED"):
             raise ValueError("visual odometry accepts simulated or recorded frames only")
         old, new = self._gray(previous), self._gray(current)
@@ -117,6 +126,21 @@ class VisualOdometry:
         if not np.allclose(self.calibration.distortion, 0):
             old = self.calibration.undistort(old)
             new = self.calibration.undistort(new)
+        if self.method == "adaptive":
+            started = cv2.getTickCount()
+            estimate = estimate_adaptive(old, new, self.calibration,
+                                         frame_interval_s=frame_interval_s)
+            adaptive_latency_ms = (cv2.getTickCount() - started) * 1000 / cv2.getTickFrequency()
+            confidence = float(min(1., estimate.inlier_ratio * estimate.spatial_coverage))
+            valid = estimate.accepted and estimate.translation_valid
+            reason = estimate.reason or ("" if valid else "translation_unobservable")
+            rotation = estimate.rotation_rvec or (0., 0., 0.)
+            direction = estimate.translation_direction or (0., 0., 0.)
+            return MotionEstimate(valid, rotation, direction, estimate.inliers,
+                                  estimate.matches, confidence, False, source, reason,
+                                  estimate.method, estimate.geometry,
+                                  estimate.spatial_coverage, estimate.median_parallax_px,
+                                  adaptive_latency_ms)
         key_a, desc_a = self.orb.detectAndCompute(old, None)
         key_b, desc_b = self.orb.detectAndCompute(new, None)
         if desc_a is None or desc_b is None:

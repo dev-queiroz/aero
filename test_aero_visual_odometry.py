@@ -7,6 +7,18 @@ from aero_visual_odometry import CameraCalibration, VisualOdometry
 
 
 class VisualOdometryTests(unittest.TestCase):
+    def test_default_odometry_does_not_report_planar_homography_as_translation(self):
+        rng = np.random.default_rng(14)
+        image = np.zeros((240, 320), np.uint8)
+        for x, y in rng.integers([8, 8], [312, 232], size=(220, 2)):
+            cv2.circle(image, (int(x), int(y)), 2, 220, -1)
+        moved = cv2.warpAffine(image, np.float32([[1, 0, 4], [0, 1, -2]]), (320, 240))
+        calibration = CameraCalibration(np.array([[280., 0, 160], [0, 280., 120], [0, 0, 1]]),
+                                        np.zeros((5, 1)), (320, 240))
+        result = VisualOdometry(calibration).estimate(image, moved)
+        self.assertFalse(result.valid)
+        self.assertIn(result.reason, {"homography_translation_ambiguous",
+                                      "rotation_only_or_near_rotation"})
     def test_singleton_knn_match_is_rejected_without_unpacking_error(self):
         class OneDescriptor:
             def detectAndCompute(self, frame, mask):
@@ -14,7 +26,7 @@ class VisualOdometryTests(unittest.TestCase):
 
         calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 120], [0, 0, 1]]),
                                         np.zeros((5, 1)), (320, 240))
-        estimator = VisualOdometry(calibration)
+        estimator = VisualOdometry(calibration, method="orb")
         estimator.orb = OneDescriptor()
         frame = np.zeros((240, 320), dtype=np.uint8)
         result = estimator.estimate(frame, frame)

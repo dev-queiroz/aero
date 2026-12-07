@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 
 from aero_visual_navigation import (IncrementalVisualMapper, VisualAssistAdvisor,
-                                    bottom_camera_displacement, triangulate_relative)
+                                    RelocalizationConfirmer, bottom_camera_displacement,
+                                    triangulate_relative)
 from aero_visual_odometry import CameraCalibration, MotionEstimate
 
 
@@ -22,11 +23,18 @@ class FixedOdometry:
     def __init__(self, estimates):
         self.estimates = iter(estimates)
 
-    def estimate(self, old, new, source="RECORDED"):
+    def estimate(self, old, new, source="RECORDED", frame_interval_s=1 / 22):
         return next(self.estimates)
 
 
 class VisualNavigationTests(unittest.TestCase):
+    def test_relocalization_requires_two_of_three_matching_candidates(self):
+        confirm = RelocalizationConfirmer(window=3, required=2)
+        self.assertFalse(confirm.observe(7))
+        self.assertFalse(confirm.observe(None))
+        self.assertTrue(confirm.observe(7))
+        self.assertFalse(confirm.observe(8))
+        self.assertFalse(confirm.observe(9))
     def test_mapper_accumulates_relative_pose_and_exports_scale_semantics(self):
         step = MotionEstimate(True, (0, 0, 0), (1, 0, 0), 30, 40, .8)
         mapper = IncrementalVisualMapper(FixedOdometry([step, step]), keyframe_distance=0.1)
@@ -69,7 +77,8 @@ class VisualNavigationTests(unittest.TestCase):
 
     def test_return_to_keyframe_recognizes_place_and_corrects_relative_drift(self):
         step = MotionEstimate(True, (0, 0, 0), (1, 0, 0), 30, 40, .8)
-        mapper = IncrementalVisualMapper(FixedOdometry([step] * 10),
+        mapper = IncrementalVisualMapper(FixedOdometry([step] * 11),
+                                         keyframe_distance=100,
                                          place_min_inliers=12, place_min_frame_gap=10)
         rng = np.random.default_rng(40)
         image = np.zeros((240, 320), np.uint8)
@@ -78,7 +87,8 @@ class VisualNavigationTests(unittest.TestCase):
         mapper.process(image, 0.0)
         for frame in range(1, 10):
             mapper.process(image, frame / 10)
-        closure = mapper.process(image, 1.0)
+        mapper.process(image, 1.0)
+        closure = mapper.process(image, 1.1)
         self.assertEqual(closure.relocalized_to, 0)
         self.assertGreater(np.linalg.norm(closure.drift_correction), 0)
         self.assertEqual(closure.pose, mapper.keyframes[0]["pose"])
@@ -92,7 +102,7 @@ class VisualNavigationTests(unittest.TestCase):
         for x, y in rng.integers([12, 12], [308, 228], size=(180, 2)):
             cv2.circle(image, (int(x), int(y)), 2, 255, -1)
         samples = [mapper.process(image, frame / 10) for frame in range(21)]
-        self.assertEqual(samples[10].relocalized_to, 0)
+        self.assertIsNone(samples[10].relocalized_to)
         self.assertIsNone(samples[20].relocalized_to)
 
     def test_bottom_camera_displacement_is_metric_only_with_known_height(self):
@@ -103,6 +113,23 @@ class VisualNavigationTests(unittest.TestCase):
         self.assertTrue(measured.scale_metric)
         self.assertAlmostEqual(measured.dx_m, -0.1)
         self.assertAlmostEqual(measured.dy_m, 0.05)
+
+    def test_bottom_camera_compensates_observable_rotation_at_image_point(self):
+        fx = fy = 200.
+        center = np.array([160., 120.])
+        rotation = np.array([.08, -.04, .02])
+        matrix, _ = cv2.Rodrigues(rotation)
+        k = np.array([[fx, 0, center[0]], [0, fy, center[1]], [0, 0, 1.]])
+        ray = np.linalg.inv(k) @ np.array([200., 90., 1.])
+        projected = k @ (matrix @ ray)
+        point = projected[:2] / projected[2]
+        rotational_flow = point - np.array([200., 90.])
+        measured_flow = rotational_flow + np.array([4., -2.])
+        corrected = bottom_camera_displacement(measured_flow, fx=fx, fy=fy,
+                                               height_m=2., rotation_rvec=rotation,
+                                               point_px=(200., 90.), principal_point=center)
+        self.assertTrue(corrected.rotation_compensated)
+        np.testing.assert_allclose(corrected.displacement_px, (4., -2.), atol=1e-8)
 
     def test_marker_translation_triangulates_in_arbitrary_scale(self):
         points = np.array([[x, y, z] for z in (4., 5., 6.)

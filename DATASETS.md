@@ -19,3 +19,7 @@ No vídeo RGB, fluxo óptico foi amostrado a cada 10 quadros e teve confiança m
 ## Imagens para detecção
 
 Não foi baixado conjunto de imagens rotuladas para avaliação do detector. COCO class names acompanham o modelo OpenCV Zoo; a licença dos nomes não concede direitos sobre imagens. Open Images V6 declara CC BY 4.0 para anotações, mas cada imagem pode ter licença e atribuição próprias. Verifique cada imagem antes de obtê-la ou reutilizá-la.
+
+## Fase 06 — detecção Open Images V7
+
+A amostra e os hashes/atribuições por imagem estão descritos em [`DETECTION_EVALUATION.md`](DETECTION_EVALUATION.md); os arquivos continuam locais e ignorados. O manifesto congelado usa 20 imagens de validação, quatro classes e 25 caixas. A origem lista CC BY 2.0 para imagens e CC BY 4.0 para anotações, mas adverte que é preciso conferir o status individual. O conjunto Open Images V6 continua como referência histórica neste documento; a avaliação da Fase 06 usa V7.

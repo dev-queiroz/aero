@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from aero_control import ControlRuntime, MissionRepository, SyntheticVideoRecorder
-from aero_perception import PerceptionPipeline
+from aero_perception import PerceptionPipeline, TemporalDetectionTracker
 from aero_simulation import Obstacle, SimConfig
 
 
@@ -15,6 +15,16 @@ class TestDetector:
 
 
 class ControlCoreTests(unittest.TestCase):
+    def test_detection_tracks_require_two_observations_in_a_three_frame_window(self):
+        tracker = TemporalDetectionTracker()
+        box = (10, 10, 30, 30)
+        self.assertEqual(tracker.update([(box, "person", .8)]), {})
+        first = tracker.update([(box, "person", .8)])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(tracker.update([]), {})
+        again = tracker.update([(box, "person", .7)])
+        self.assertEqual(list(again), list(first))
+
     def test_dynamic_obstacle_route_is_replanned_inside_simulator(self):
         with tempfile.TemporaryDirectory() as folder:
             runtime = ControlRuntime(SimConfig(dt=.02, seed=13), data_dir=folder)
@@ -67,6 +77,7 @@ class ControlCoreTests(unittest.TestCase):
     def test_perception_tracks_and_selects_only_offline_source(self):
         pipeline = PerceptionPipeline(detector=TestDetector())
         frame = np.zeros((80, 100, 3), dtype=np.uint8)
+        pipeline.process(frame, source="SIMULATED")
         first = pipeline.process(frame, source="SIMULATED")
         pipeline.select_track(first.detections[0]["track_id"])
         second = pipeline.process(frame, source="RECORDED")
@@ -74,6 +85,8 @@ class ControlCoreTests(unittest.TestCase):
         self.assertGreater(second.fps, 0)
         self.assertGreaterEqual(second.latency_ms, 0)
         self.assertEqual(second.source, "RECORDED")
+        self.assertEqual(second.detections[0]["score_semantics"],
+                         "uncalibrated_model_ranking_score")
         with self.assertRaisesRegex(ValueError, "simulated, recorded"):
             pipeline.process(frame, source="LIVE")
 

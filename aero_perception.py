@@ -1,10 +1,47 @@
 """Local CPU detection and temporal tracking for simulated/recorded frames only."""
 
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from studio_visao import MODELOS, Tracker, Yolox
+from studio_visao import MODELOS, Yolox, overlap
+
+
+class TemporalDetectionTracker:
+    """IoU tracker with a 2-of-3 observation gate and two-frame gap tolerance."""
+
+    def __init__(self, iou_threshold=.25, history=3, required=2, max_missed=2):
+        if not 0 < iou_threshold <= 1 or not 1 <= required <= history or max_missed < 0:
+            raise ValueError("temporal tracker thresholds are invalid")
+        self.iou_threshold, self.required, self.max_missed = iou_threshold, required, max_missed
+        self.tracks = {}
+        self.ident = 0
+
+    def update(self, detections):
+        matched_ids, output = set(), {}
+        for box, label, score in sorted(detections, key=lambda item: -item[2]):
+            candidates = [(overlap(box, track["box"]), ident) for ident, track in self.tracks.items()
+                          if ident not in matched_ids and label == track["label"]]
+            strength, ident = max(candidates, default=(0.0, None))
+            if ident is None or strength < self.iou_threshold:
+                self.ident += 1
+                ident = self.ident
+                self.tracks[ident] = {"box": box, "label": label, "score": score,
+                                      "hits": deque(maxlen=3), "missed": 0}
+            track = self.tracks[ident]
+            track.update(box=box, label=label, score=score, missed=0)
+            track["hits"].append(True)
+            matched_ids.add(ident)
+            if sum(track["hits"]) >= self.required:
+                output[ident] = (box, label, score)
+        for ident, track in list(self.tracks.items()):
+            if ident not in matched_ids:
+                track["hits"].append(False)
+                track["missed"] += 1
+                if track["missed"] > self.max_missed:
+                    del self.tracks[ident]
+        return output
 
 
 @dataclass(frozen=True)
@@ -21,7 +58,7 @@ class PerceptionFrame:
 
 class PerceptionPipeline:
     def __init__(self, detector=None, model_dir=MODELOS):
-        self.tracker = Tracker()
+        self.tracker = TemporalDetectionTracker()
         self.selected_track_id = None
         self.last_time = None
         self.frame_count = 0
@@ -45,7 +82,9 @@ class PerceptionPipeline:
         raw = self.detector.detect(frame) if self.detector is not None else []
         tracked = self.tracker.update(raw)
         detections = tuple({"track_id": int(key), "box": tuple(map(int, value[0])),
-                            "label": value[1], "confidence": float(value[2])}
+                            "label": value[1], "confidence": float(value[2]),
+                            "raw_score": float(value[2]),
+                            "score_semantics": "uncalibrated_model_ranking_score"}
                            for key, value in tracked.items())
         latency = (time.perf_counter() - start) * 1000
         now = time.perf_counter()

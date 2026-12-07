@@ -24,8 +24,40 @@ class SlowPipeline:
 
 
 class LocalMediaTests(unittest.TestCase):
+    def test_perception_worker_is_off_by_default_and_releases_pipeline_when_disabled(self):
+        built = []
+        class CountingPipeline(SlowPipeline):
+            def __init__(self):
+                built.append(self)
+        worker = AsyncPerception(pipeline_factory=CountingPipeline)
+        frame = np.zeros((8, 8, 3), np.uint8)
+        try:
+            self.assertFalse(worker.enabled)
+            self.assertEqual(built, [])
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                worker.submit(frame)
+            worker.set_enabled(True)
+            sequence = worker.submit(frame)
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                report = worker.poll()
+                if report and report.sequence == sequence:
+                    break
+                time.sleep(.01)
+            self.assertEqual(len(built), 1)
+            worker.set_enabled(False)
+            deadline = time.monotonic() + 2
+            while worker.model_loaded and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertFalse(worker.model_loaded)
+            with self.assertRaisesRegex(RuntimeError, "disabled"):
+                worker.submit(frame)
+        finally:
+            worker.close(wait=True)
+
     def test_async_perception_keeps_ui_submit_nonblocking_and_latest_frame(self):
         worker = AsyncPerception(pipeline_factory=SlowPipeline)
+        worker.set_enabled(True)
         try:
             start = time.monotonic()
             for value in range(20):
@@ -126,6 +158,7 @@ class LocalMediaTests(unittest.TestCase):
 
     def test_local_webcam_and_guarded_t6_frames_are_valid_perception_sources(self):
         worker = AsyncPerception(pipeline_factory=SlowPipeline)
+        worker.set_enabled(True)
         try:
             frame = np.full((16, 16, 3), 42, np.uint8)
             for source in ("T6_VIDEO", "WEBCAM"):

@@ -30,6 +30,16 @@ class ControlCenterIntegrationTests(unittest.TestCase):
         self.assertEqual(front.shape[:2], (180, 320))
         self.assertEqual(bottom.shape[:2], (180, 320))
 
+    def test_local_ai_is_opt_in_and_can_be_released_without_inference(self):
+        app = self.app
+        self.assertFalse(app.ai_enabled)
+        self.assertFalse(app.perception.model_loaded)
+        app.toggle_ai()
+        self.assertTrue(app.perception.enabled)
+        app.toggle_ai()
+        self.assertFalse(app.perception.enabled)
+        self.assertFalse(app.perception.model_loaded)
+
     def tearDown(self):
         if hasattr(self, "app"):
             self.app.close()

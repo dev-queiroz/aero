@@ -9,11 +9,34 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from aero_detection_eval import evaluate, match_detections
+from aero_detection_eval import evaluate, match_detections, mean_average_precision
+from aero_detection_models import NanoDetCPU
+from studio_visao import MODELOS
 from aero_detection_dataset import LICENSE, fetch_fixed_sample
 
 
 class DetectionEvaluationTests(unittest.TestCase):
+    @unittest.skipUnless((MODELOS / "nanodet" / "object_detection_nanodet_2022nov.onnx").is_file(),
+                         "optional NanoDet weights are not installed")
+    def test_nanodet_cpu_returns_valid_local_coco_boxes(self):
+        detector = NanoDetCPU(MODELOS / "nanodet" / "object_detection_nanodet_2022nov.onnx",
+                              MODELOS / "coco.names")
+        image = np.full((160, 240, 3), 220, np.uint8)
+        cv2.ellipse(image, (120, 60), (30, 15), 0, 180, 360, (40, 60, 180), -1)
+        cv2.line(image, (120, 60), (120, 130), (30, 30, 30), 5)
+        for box, label, score in detector.detect(image):
+            self.assertIn(label, detector.classes)
+            self.assertGreaterEqual(score, .35)
+            self.assertGreaterEqual(box[0], 0)
+            self.assertGreaterEqual(box[1], 0)
+            self.assertGreaterEqual(box[2], 0)
+            self.assertGreaterEqual(box[3], 0)
+    def test_map_reports_ranking_quality_across_iou_thresholds(self):
+        preds = [[((0, 0, 10, 10), "person", .9)]]
+        truth = [[("person", (0, 0, 10, 10))]]
+        result = mean_average_precision(preds, truth, {"person"})
+        self.assertEqual(result["mAP50"], 1.0)
+        self.assertEqual(result["mAP50_95"], 1.0)
     def test_one_to_one_matching_and_class_mismatch(self):
         ground_truth = [("person", (10, 10, 20, 20))]
         predictions = [((10, 10, 20, 20), "person", .9),

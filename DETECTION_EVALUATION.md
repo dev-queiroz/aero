@@ -72,3 +72,9 @@ Estes tempos dependem do processador, das versões
 OpenCV/ONNX e da carga concorrente. O JSON local registra versões, hash do modelo,
 contagens por imagem e tempos. A amostra é pequena; não há intervalo de confiança
 nem garantia de desempenho em cenas de voo.
+
+## Fase 06: mAP e NanoDet
+
+O avaliador foi ampliado com AP interpolada em 101 pontos para IoU 0,50 e mAP de 0,50:0,95 (passo 0,05), e o mesmo manifesto/licenças Open Images V7 foi usado nos dois modelos. No limiar fixo 0,35 e mesmas 20 imagens/25 caixas: YOLOX P/R 0,415/0,680, mAP50/50:95 0,601/0,459, 3,37 FPS, mediana/P95 291,8/315,3 ms, RSS atual 259,0 MB. NanoDet P/R 0,375/0,600, mAP50/50:95 0,544/0,348, 31,53 FPS, mediana/P95 31,9/33,0 ms, RSS atual 177,3 MB. Relatórios completos locais: `phase6-yolox-final.json` e `phase6-nanodet-final.json` no diretório ignorado da amostra.
+
+Estas são métricas exploratórias com amostra reduzida e classes selecionadas; não representam a distribuição completa do dataset nem objetos de câmera aérea. AP/mAP usa apenas as detecções acima do limiar de saída 0,35 do modelo, portanto é truncado e não comparável a avaliação que varre scores até zero. Scores são ordenadores não calibrados. O índice de score não foi interpretado como probabilidade. NanoDet weights e scripts da pasta OpenCV Zoo estão sob Apache 2.0; pesos são baixados somente por ação explícita e ficam fora do Git. Ver `MODELOS.md` e `docs/FASE06_PERCEPTUAL_RELIABILITY.md` para limitações de detecção temporal e protocolo de reprodução.

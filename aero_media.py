@@ -99,9 +99,12 @@ class AsyncPerception:
         self._outputs: queue.Queue[AsyncMediaResult] = queue.Queue(maxsize=1)
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._wake = threading.Event()
         self._sequence = 0
         self._dropped = 0
         self._selected_track_id: int | None = None
+        self._enabled = False
+        self._model_loaded = False
         self._thread = threading.Thread(target=self._run, name="AERO-local-perception", daemon=True)
         self._thread.start()
 
@@ -110,12 +113,41 @@ class AsyncPerception:
         with self._lock:
             return self._dropped
 
+    @property
+    def enabled(self) -> bool:
+        with self._lock:
+            return self._enabled
+
+    @property
+    def model_loaded(self) -> bool:
+        with self._lock:
+            return self._model_loaded
+
+    def set_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            self._enabled = bool(enabled)
+            if not self._enabled:
+                while True:
+                    try:
+                        self._inputs.get_nowait()
+                        self._dropped += 1
+                    except queue.Empty:
+                        break
+                while True:
+                    try:
+                        self._outputs.get_nowait()
+                    except queue.Empty:
+                        break
+        self._wake.set()
+
     def submit(self, frame: np.ndarray, source: str = "SIMULATED") -> int:
         _source(source)
         image = _frame(frame).copy()
         with self._lock:
             if self._stop.is_set():
                 raise RuntimeError("media worker is closed")
+            if not self._enabled:
+                raise RuntimeError("perception worker is disabled")
             self._sequence += 1
             sequence = self._sequence
             try:
@@ -142,19 +174,32 @@ class AsyncPerception:
     def _run(self) -> None:
         pipeline = None
         while not self._stop.is_set():
+            if not self.enabled:
+                pipeline = None
+                with self._lock:
+                    self._model_loaded = False
+                self._wake.wait(.05)
+                self._wake.clear()
+                continue
             try:
                 sequence, frame, source = self._inputs.get(timeout=0.05)
             except queue.Empty:
                 continue
+            if not self.enabled:
+                continue
             try:
                 if pipeline is None:
                     pipeline = self.pipeline_factory()
+                    with self._lock:
+                        self._model_loaded = True
                 with self._lock:
                     selected_track_id = self._selected_track_id
                 pipeline.select_track(selected_track_id)
                 result = AsyncMediaResult(sequence, source, result=pipeline.process(frame, source))
             except Exception as exc:  # Preserve the UI loop and expose the error.
                 result = AsyncMediaResult(sequence, source, error=f"{type(exc).__name__}: {exc}")
+            if not self.enabled:
+                continue
             try:
                 self._outputs.put_nowait(result)
             except queue.Full:
@@ -163,6 +208,7 @@ class AsyncPerception:
 
     def close(self, wait: bool = False) -> None:
         self._stop.set()
+        self._wake.set()
         if wait:
             self._thread.join()
 

@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
+import hashlib
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from aero_control import ControlRuntime
@@ -53,8 +54,11 @@ class AeroControlCenter:
                            packet_loss=0.005, obstacles=(Obstacle((7, 5, 1.5), 0.8),), seed=41)
         self.runtime = ControlRuntime(config)
         self.recorder = AsyncMediaRecorder(fps=24, resolution=(640, 360))
+        self.recording_defaults = (self.recorder.fps, self.recorder.resolution)
+        self._recording_uses_native_size = False
         self.recording_started_wall = None
         self.perception = AsyncPerception()
+        self.ai_enabled = False
         self.latest_perception = None
         self.selected_track_id = None
         calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 90], [0, 0, 1]]),
@@ -95,6 +99,13 @@ class AeroControlCenter:
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
+        self.live_frame_source_timestamp = None
+        self.live_frame_fps = None
+        self.live_frame_gap_p95_ms = None
+        self.live_camera_id = None
+        self.live_frame_sequence = 0
+        self._last_recorded_live_sequence = -1
+        self._last_recorded_camera_id = None
         self.recorded_frame = None
         self.playback_next = None
         self.playback_telemetry = None
@@ -268,10 +279,12 @@ class AeroControlCenter:
         tracking_row = ttk.Frame(telemetry, style="Panel.TFrame")
         tracking_row.pack(fill="x", pady=(6, 0))
         self.track_var = tk.StringVar(value="Sem alvo selecionado")
+        self.ai_toggle = ttk.Button(tracking_row, text="Ativar IA local", command=self.toggle_ai)
+        self.ai_toggle.pack(side="left", padx=(0, 6))
         self.track_selector = ttk.Combobox(tracking_row, textvariable=self.track_var, state="readonly")
         self.track_selector.pack(side="left", fill="x", expand=True)
         self.track_selector.bind("<<ComboboxSelected>>", self.select_track)
-        self.ai_status = ttk.Label(tracking_row, text="CPU · iniciando", style="Muted.TLabel")
+        self.ai_status = ttk.Label(tracking_row, text="IA local desligada", style="Muted.TLabel")
         self.ai_status.pack(side="right", padx=(7, 0))
 
         planner = self._panel(right, "Planejamento cinematográfico")
@@ -675,6 +688,7 @@ class AeroControlCenter:
                                   obstacles=tuple(obstacles), seed=int(value["seed"]))
                 self.runtime.configure_simulation(new_cfg)
                 self.recorder = new_recorder
+                self.recording_defaults = (new_recorder.fps, new_recorder.resolution)
                 self.mission = None
                 self.trajectory.clear()
                 self.metric_history.clear()
@@ -695,10 +709,15 @@ class AeroControlCenter:
                 self._log(f"Falha da gravação local: {exc}")
                 path = None
             frames = len(self.recorder.frames)
+            dropped = self.recorder.dropped_frames
+            restore_defaults = self._recording_uses_native_size
+            self._recording_uses_native_size = False
+            if restore_defaults:
+                self.recorder = AsyncMediaRecorder(*self.recording_defaults)
             self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
             if path:
                 self._log(f"MP4 e telemetria sincronizada fechados: {path} · {frames} quadros · "
-                          f"{self.recorder.dropped_frames} descartados")
+                          f"{dropped} descartados")
         else:
             if self.live_frame_source and self.live_frame is None:
                 messagebox.showinfo("Sem quadros ao vivo", "Aguarde por quadros válidos antes de iniciar a gravação.")
@@ -709,6 +728,14 @@ class AeroControlCenter:
             try:
                 media_source = (self.live_frame_source if self.live_frame is not None else
                                 "RECORDED" if self.recorded_video else "SIMULATED")
+                if (self.live_frame_source in ("T6_VIDEO", "WEBCAM") and
+                        isinstance(self.live_frame, np.ndarray)):
+                    height, width = self.live_frame.shape[:2]
+                    fps = self.live_frame_fps or (22 if width == 640 else 15)
+                    fps = max(1, min(120, float(fps)))
+                    self.recorder = AsyncMediaRecorder(fps, (width - width % 2, height - height % 2))
+                    self._recording_uses_native_size = True
+                    self._last_recorded_live_sequence = self.live_frame_sequence - 1
                 self.recorder.start(path, media_source)
                 self.recording_started_wall = time.monotonic()
                 self._record_frame()
@@ -728,6 +755,10 @@ class AeroControlCenter:
             self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
             self._log("Gravação ao vivo parada: nenhum quadro recente disponível.")
             return
+        if (self.live_frame_source and
+                self.live_frame_sequence == self._last_recorded_live_sequence):
+            self.root.after(max(1, round(1000 / self.recorder.fps)), self._record_frame)
+            return
         if (self.recorded_video and self.recorded_frame is not None) or self.live_frame is not None:
             frame = (self.recorded_frame if self.recorded_video and self.recorded_frame is not None
                      else self.live_frame)
@@ -737,13 +768,43 @@ class AeroControlCenter:
             position = state.position if state else tuple(self.runtime.simulator.position)
             telemetry = state if state else {}
         timestamp = time.monotonic() - self.recording_started_wall
+        if self.live_frame_source and isinstance(telemetry, dict):
+            camera_id = self.live_camera_id or "unknown"
+            telemetry = dict(telemetry)
+            raw_frame_path = None
+            raw_frame_sha256 = None
+            if isinstance(frame, np.ndarray) and self.recorder.path is not None:
+                raw_directory = self.recorder.path.parent / f"{self.recorder.path.stem}_frames"
+                raw_directory.mkdir(parents=True, exist_ok=True)
+                raw_path = raw_directory / f"frame_{self.live_frame_sequence:08d}.jpg"
+                if cv2.imwrite(str(raw_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                    raw_frame_path = str(raw_path.relative_to(self.recorder.path.parent))
+                    raw_frame_sha256 = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+            telemetry["visual_diagnostic"] = {
+                "physical_telemetry": False,
+                "camera_id": camera_id,
+                "camera_changed": camera_id != self._last_recorded_camera_id,
+                "source_capture_timestamp": self.live_frame_source_timestamp,
+                "arrival_monotonic_s": self.live_frame_arrival,
+                "arrival_age_ms": (time.monotonic() - self.live_frame_arrival) * 1000
+                if self.live_frame_arrival is not None else None,
+                "source_fps_observed": self.live_frame_fps,
+                "source_gap_p95_ms": self.live_frame_gap_p95_ms,
+                "image_dimensions": list(frame.shape[1::-1]) if isinstance(frame, np.ndarray) else None,
+                "raw_frame_path": raw_frame_path,
+                "raw_frame_sha256": raw_frame_sha256,
+                "source": self.live_frame_source,
+            }
+            self._last_recorded_camera_id = camera_id
         try:
             if ((self.recorded_video and self.recorded_frame is not None) or
                     self.live_frame is not None):
                 self.recorder.write(frame, telemetry, timestamp)
             else:
                 self.recorder.write_synthetic(position, self.framing_offset, telemetry, timestamp)
-        except (RuntimeError, ValueError) as exc:
+            if self.live_frame_source:
+                self._last_recorded_live_sequence = self.live_frame_sequence
+        except (OSError, RuntimeError, ValueError) as exc:
             self._log(f"Falha da gravação local: {exc}")
             try:
                 self.recorder.stop()
@@ -1008,14 +1069,25 @@ class AeroControlCenter:
             incoming = self.studio_video.poll_frame()
             if incoming is not None:
                 self.live_frame = incoming[0]
+                self.live_frame_sequence += 1
                 self.live_frame_arrival = time.monotonic()
+                self.live_frame_source_timestamp = incoming[1]
+                self.live_frame_fps = incoming[2]
+                self.live_frame_gap_p95_ms = incoming[3]
+                self.live_camera_id = ("front_640x480" if self.live_frame.shape[1] == 640
+                                       else "bottom_240x320")
             while (event := self.studio_video.poll_event()) is not None:
                 self._log(str(event))
         if self.webcam_source:
             incoming = self.webcam_source.poll()
             if incoming is not None:
                 self.live_frame = incoming[0]
-                self.live_frame_arrival = time.monotonic()
+                self.live_frame_sequence += 1
+                self.live_frame_arrival = incoming[1]
+                self.live_frame_source_timestamp = incoming[1]
+                self.live_frame_fps = incoming[2]
+                self.live_frame_gap_p95_ms = incoming[3]
+                self.live_camera_id = f"webcam_{self.webcam_source.device_index}"
             while (event := self.webcam_source.poll_event()) is not None:
                 self._log(str(event))
         if self.live_frame_source:
@@ -1078,7 +1150,7 @@ class AeroControlCenter:
                 local_camera = "FRONTAL" if camera == "front" else "INFERIOR"
                 self.camera_sim_label.configure(text=f"SIMULADO · {local_camera} · QUADRO PERDIDO")
         now = time.monotonic()
-        if now - self.last_perception_time >= .5:
+        if self.ai_enabled and now - self.last_perception_time >= .5:
             source = (self.live_frame_source if self.live_frame_source else
                       "RECORDED" if self.recorded_video else "SIMULATED")
             self.perception.submit(front, source)
@@ -1092,7 +1164,7 @@ class AeroControlCenter:
                 self.latest_perception = outcome.result
         report = self.latest_perception
         if report is not None:
-            choices = [f"#{item['track_id']} {item['label']} {item['confidence']:.2f}"
+            choices = [f"#{item['track_id']} {item['label']} score {item['raw_score']:.2f}"
                        for item in report.detections]
             self.track_selector.configure(values=choices)
             if not choices:
@@ -1107,14 +1179,14 @@ class AeroControlCenter:
                     self.framing_offset = report.framing_offset_x
                 else:
                     self.framing_offset = 0.0
-            self.ai_status.configure(text=(f"YOLOX · {report.fps:.1f} FPS · {report.latency_ms:.0f} ms"
+            self.ai_status.configure(text=(f"YOLOX · score bruto · {report.fps:.1f} FPS · {report.latency_ms:.0f} ms"
                                            if report.model_available
                                            else "SEM MODELO LOCAL"),
                                       foreground=GREEN if report.model_available else AMBER)
             for item in report.detections:
                 x, y, w, h = item["box"]
                 cv2.rectangle(front, (x, y), (x + w, y + h), (70, 220, 150), 2)
-                cv2.putText(front, f"{item['label']} #{item['track_id']} {item['confidence']:.2f}",
+                cv2.putText(front, f"{item['label']} #{item['track_id']} raw {item['raw_score']:.2f}",
                             (x, max(12, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, .35, (70, 220, 150), 1)
         vision_frame = self.camera_stream_frame if self.camera_stream_frame is not None else front
         gray = cv2.cvtColor(vision_frame, cv2.COLOR_BGR2GRAY)
@@ -1125,8 +1197,8 @@ class AeroControlCenter:
                 estimate.displacement_px, estimate.confidence) if estimate.valid else None
             self.visual_assist_status.configure(
                 text=(f"SUGESTÃO SOMENTE · correção px {self.visual_suggestion['correction_px']} · "
-                      f"confiança {self.visual_suggestion['confidence']:.2f} · sem transmissão"
-                      if self.visual_suggestion else "ASSISTÊNCIA VISUAL · baixa confiança · nenhuma sugestão/transmissão"),
+                      f"índice heurístico {self.visual_suggestion['confidence']:.2f} · sem transmissão"
+                      if self.visual_suggestion else "ASSISTÊNCIA VISUAL · índice heurístico baixo · nenhuma sugestão/transmissão"),
                 foreground=CYAN if self.visual_suggestion else AMBER)
         self.last_gray = gray
         return front, bottom
@@ -1461,6 +1533,21 @@ class AeroControlCenter:
             self.perception.select_track(track_id)
             self.selected_track_id = track_id
             self._log(f"Alvo #{track_id} selecionado para enquadramento cinematográfico simulado")
+
+    def toggle_ai(self):
+        """Load/release optional local detection; it is disabled by default."""
+        self.ai_enabled = not self.ai_enabled
+        self.perception.set_enabled(self.ai_enabled)
+        self.latest_perception = None
+        if self.ai_enabled:
+            self.ai_toggle.configure(text="Desativar IA local")
+            self.ai_status.configure(text="CPU · carregando sob demanda", foreground=AMBER)
+            self._log("Inferência local ativada pelo operador; nenhum comando físico é enviado.")
+        else:
+            self.ai_toggle.configure(text="Ativar IA local")
+            self.ai_status.configure(text="IA local desligada", foreground=MUTED)
+            self.track_var.set("Sem alvo selecionado")
+            self._log("Inferência local desativada; modelo será liberado pelo worker.")
 
     def close(self):
         if self.recorder.active:
