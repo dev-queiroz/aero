@@ -14,9 +14,11 @@ class Obstacle:
 @dataclass(frozen=True)
 class SimConfig:
     dt: float = 0.02
-    mass_kg: float = 1.2
+    # T6 documented mass; inertia, drag and thrust limits remain estimates.
+    mass_kg: float = 0.113
+    # Inertia and drag are rough estimates, not measured T6 properties.
     inertia_kg_m2: tuple[float, float, float] = (0.025, 0.025, 0.045)
-    linear_drag: float = 0.18
+    linear_drag: float = 0.018
     angular_drag: float = 0.04
     wind_acceleration: tuple[float, float, float] = (0.0, 0.0, 0.0)
     gust_amplitude: float = 0.0
@@ -82,6 +84,8 @@ class SimState:
     collision: bool
     applied_force_norm: float
     source: str = "SIMULATED"
+    failsafe_active: bool = False
+    touchdown_speed_m_s: float | None = None
 
 
 class AdvancedSimulator:
@@ -101,6 +105,8 @@ class AdvancedSimulator:
         self.last_command = SimCommand((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
         self.collision = False
         self.emergency_latched = False
+        self.communication_failsafe_latched = False
+        self.communication_failsafe_target_xy = None
 
     @staticmethod
     def _clamp_vector(vector, magnitude):
@@ -118,6 +124,46 @@ class AdvancedSimulator:
             return [sum(matrix[row][column] * vector[row] for row in range(3)) for column in range(3)]
         return [sum(matrix[row][column] * vector[column] for column in range(3)) for row in range(3)]
 
+    def _choose_failsafe_landing_xy(self):
+        """Choose a nearby, obstacle-clear vertical landing column and approach path."""
+        start = tuple(self.position[:2])
+        candidates = [start]
+        for obstacle in self.config.obstacles:
+            reach = obstacle.radius + 0.35
+            candidates.extend((obstacle.center[0] + reach * math.cos(angle),
+                               obstacle.center[1] + reach * math.sin(angle))
+                              for angle in (i * math.pi / 16 for i in range(32)))
+        candidates.extend((start[0] + dx * 0.25, start[1] + dy * 0.25)
+                          for dx in range(-12, 13) for dy in range(-12, 13)
+                          if dx or dy)
+
+        def segment_distance(start_xy, end_xy, center_xy):
+            route = (end_xy[0] - start_xy[0], end_xy[1] - start_xy[1])
+            norm = route[0] ** 2 + route[1] ** 2
+            projection = (((center_xy[0] - start_xy[0]) * route[0] +
+                           (center_xy[1] - start_xy[1]) * route[1]) / norm if norm else 0.0)
+            along = max(0.0, min(1.0, projection))
+            return math.hypot(start_xy[0] + along * route[0] - center_xy[0],
+                              start_xy[1] + along * route[1] - center_xy[1])
+
+        def safe(candidate):
+            for obstacle in self.config.obstacles:
+                vertical_overlap = (-obstacle.radius <= obstacle.center[2] <=
+                                    self.position[2] + obstacle.radius)
+                clearance = obstacle.radius + 0.12
+                if not vertical_overlap:
+                    continue
+                path_vertical_overlap = (abs(self.position[2] - obstacle.center[2]) <=
+                                         obstacle.radius + 0.12)
+                if (math.dist(candidate, obstacle.center[:2]) <= clearance or
+                        (path_vertical_overlap and
+                         segment_distance(start, candidate, obstacle.center[:2]) <= clearance)):
+                    return False
+            return True
+
+        return min((item for item in candidates if safe(item)),
+                   key=lambda item: math.dist(start, item), default=start)
+
     def step(self, command):
         cfg, dt = self.config, self.config.dt
         if (len(command.force) != 3 or len(command.torque) != 3 or
@@ -126,7 +172,10 @@ class AdvancedSimulator:
         dropped = self.rng.random() < cfg.packet_loss
         failed = (cfg.communication_failure_after_s is not None and
                   self.time_s >= cfg.communication_failure_after_s)
-        if failed or self.emergency_latched:
+        if failed and not self.communication_failsafe_latched:
+            self.communication_failsafe_latched = True
+            self.communication_failsafe_target_xy = self._choose_failsafe_landing_xy()
+        if failed or self.emergency_latched or self.communication_failsafe_latched:
             self.queue.clear()
             self.last_command = SimCommand((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
         elif not dropped:
@@ -136,6 +185,20 @@ class AdvancedSimulator:
         force = self._clamp_vector(self.last_command.force, cfg.max_force_n) if self.battery > 0 else [0.0] * 3
         torque = self._clamp_vector(self.last_command.torque, cfg.max_torque_nm) if self.battery > 0 else [0.0] * 3
         world_force = self._rotate(force)
+        if self.communication_failsafe_latched and self.battery > 0:
+            # Idealized onboard repositioning and bounded descent; no radio input.
+            target_xy = self.communication_failsafe_target_xy or tuple(self.position[:2])
+            horizontal_distance = math.dist(self.position[:2], target_xy)
+            descent_speed = (0.0 if horizontal_distance > 0.2 else
+                             min(0.25, math.sqrt(max(0.0, 2.0 * 0.8 * self.position[2]))))
+            safe_acceleration = [
+                3.5 * (target_xy[0] - self.position[0]) - 8.0 * self.velocity[0],
+                3.5 * (target_xy[1] - self.position[1]) - 8.0 * self.velocity[1],
+                4.0 * (-descent_speed - self.velocity[2]) + 9.81,
+            ]
+            world_force = self._clamp_vector(
+                [cfg.mass_kg * value for value in safe_acceleration], cfg.max_force_n)
+            torque = [0.0, 0.0, 0.0]
         phase = 2 * math.pi * self.time_s / max(cfg.gust_period_s, 0.01)
         gust = (cfg.gust_amplitude * math.sin(phase),
                 cfg.gust_amplitude * math.sin(phase * 0.73 + 0.8),
@@ -154,6 +217,7 @@ class AdvancedSimulator:
         self.rpy[1] = (self.rpy[1] + math.pi) % (2 * math.pi) - math.pi
         self.rpy[2] = (self.rpy[2] + math.pi) % (2 * math.pi) - math.pi
 
+        touchdown_speed = abs(self.velocity[2]) if self.position[2] <= 0.0 else None
         self.position[2] = max(0.0, self.position[2])
         if self.position[2] == 0.0:
             self.velocity[2] = max(0.0, self.velocity[2])
@@ -172,7 +236,10 @@ class AdvancedSimulator:
                              - (0.55 if dropped else 0) - (0.8 if failed else 0)))
         return SimState(self.time_s, tuple(self.position), tuple(self.velocity), tuple(self.rpy),
                         tuple(self.angular_velocity), sensor_position, self.battery, conf,
-                        failed, dropped, self.collision, math.sqrt(sum(value * value for value in force)))
+                        self.communication_failsafe_latched, dropped, self.collision,
+                        math.sqrt(sum(value * value for value in world_force)),
+                        failsafe_active=self.communication_failsafe_latched,
+                        touchdown_speed_m_s=touchdown_speed)
 
     def execute(self, samples, kp=3.0, kd=2.5, max_steps=30000, progress=None, cancel_event=None):
         """Execute sampled position/yaw setpoints and return synthetic telemetry history."""
@@ -180,7 +247,8 @@ class AdvancedSimulator:
         sample_index = 0
         substeps = 0
         previous_yaw = self.rpy[2]
-        while sample_index < len(samples) and substeps < max_steps:
+        while (sample_index < len(samples) or
+               (self.communication_failsafe_latched and self.position[2] > 0.0)) and substeps < max_steps:
             if self.emergency_latched:
                 state = history[-1] if history else self.step(SimCommand((0, 0, 0), (0, 0, 0)))
                 return SimulationRun(False, state.collision, state.communication_failed,
@@ -189,6 +257,21 @@ class AdvancedSimulator:
                 state = history[-1]
                 return SimulationRun(False, state.collision, state.communication_failed,
                                      state.position, state.confidence, tuple(history))
+            if self.communication_failsafe_latched:
+                state = self.step(SimCommand((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+                history.append(state)
+                if progress is not None:
+                    progress(state)
+                substeps += 1
+                if state.collision or state.battery <= 0:
+                    return SimulationRun(False, state.collision, True, state.position,
+                                         state.confidence, tuple(history))
+                if state.position[2] <= 0.0:
+                    safe = (state.touchdown_speed_m_s is not None and
+                            state.touchdown_speed_m_s <= 0.35)
+                    return SimulationRun(False, False, True, state.position,
+                                         state.confidence, tuple(history), safe_landing=safe)
+                continue
             sample = samples[sample_index]
             target = (sample.x, sample.y, sample.z)
             error = [target[i] - self.position[i] for i in range(3)]
@@ -203,9 +286,16 @@ class AdvancedSimulator:
             if progress is not None:
                 progress(state)
             substeps += 1
-            if state.collision or state.communication_failed or state.battery <= 0:
+            if state.collision or state.battery <= 0:
                 return SimulationRun(False, state.collision, state.communication_failed,
                                      state.position, state.confidence, tuple(history))
+            if state.communication_failed:
+                if state.position[2] <= 0.0:
+                    safe = (state.touchdown_speed_m_s is not None and
+                            state.touchdown_speed_m_s <= 0.35)
+                    return SimulationRun(False, False, True, state.position, state.confidence,
+                                         tuple(history), safe_landing=safe)
+                continue
             if self.time_s >= sample.time_s and math.dist(self.position, target) < 0.35:
                 sample_index += 1
             elif sample_index == len(samples) - 1 and math.dist(self.position, target) < 0.35:
@@ -214,7 +304,7 @@ class AdvancedSimulator:
             if sample_index == 0 and sample.time_s == 0:
                 sample_index = min(1, len(samples) - 1)
         state = history[-1] if history else self.step(SimCommand((0, 0, 0), (0, 0, 0)))
-        completed = sample_index >= len(samples)
+        completed = sample_index >= len(samples) and not state.communication_failed
         return SimulationRun(completed, state.collision, state.communication_failed,
                              state.position, state.confidence, tuple(history))
 
@@ -227,3 +317,4 @@ class SimulationRun:
     final_position: tuple[float, float, float]
     confidence: float
     telemetry: tuple[SimState, ...] = field(default_factory=tuple)
+    safe_landing: bool = False

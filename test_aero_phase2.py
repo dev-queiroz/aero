@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from aero_mission import CinematicPlanner, MODES
@@ -50,11 +51,58 @@ class IntegratedSimulationTests(unittest.TestCase):
         self.assertLess(state.battery, 1.0)
         self.assertEqual(state.source, "SIMULATED")
 
+    def test_simulator_stops_and_reports_obstacle_intersection(self):
+        mission = CinematicPlanner().plan("waypoint", target=(1.2, 0, 1.5), duration_s=3)
+        config = SimConfig(dt=0.02, obstacles=(Obstacle((0.4, 0, 0.7), 0.35),))
+        result = AdvancedSimulator(config).execute(mission.samples)
+        self.assertFalse(result.completed)
+        self.assertTrue(result.collision)
+        self.assertLessEqual(math.dist(result.final_position, (0.4, 0, 0.7)), 0.35)
+
     def test_simulator_rejects_obstacle_collision_and_clamps_commands(self):
-        sim = AdvancedSimulator(SimConfig(dt=0.1, max_force_n=2, obstacles=(Obstacle((0, 0, 0.3), 0.4),)))
+        sim = AdvancedSimulator(SimConfig(dt=0.1, max_force_n=2, obstacles=(Obstacle((0, 0, 0.35), 0.4),)))
         state = sim.step(SimCommand(force=(100, 0, 0), torque=(100, 0, 0)))
         self.assertTrue(state.collision)
         self.assertLessEqual(state.applied_force_norm, 2.0)
+
+    def test_communication_loss_uses_simulated_controlled_landing(self):
+        mission = CinematicPlanner().plan("hover", target=(0, 0, 1), duration_s=1)
+        run = AdvancedSimulator(SimConfig(dt=0.02, communication_failure_after_s=0.2)).execute(
+            mission.samples, max_steps=3000)
+        self.assertTrue(run.communication_failed)
+        self.assertFalse(run.completed)
+        self.assertTrue(run.safe_landing)
+        failsafe = [state for state in run.telemetry if state.failsafe_active]
+        self.assertTrue(failsafe)
+        self.assertAlmostEqual(run.final_position[2], 0.0, places=6)
+        self.assertTrue(all(state.source == "SIMULATED" for state in failsafe))
+        self.assertLessEqual(run.telemetry[-1].touchdown_speed_m_s, 0.35)
+
+    def test_simulator_records_precontact_speed_before_ground_clamp(self):
+        sim = AdvancedSimulator(SimConfig(dt=0.02))
+        sim.position[2] = 0.005
+        sim.velocity[2] = -1.0
+        state = sim.step(SimCommand((0, 0, 0), (0, 0, 0)))
+        self.assertEqual(state.position[2], 0.0)
+        self.assertGreater(state.touchdown_speed_m_s, 1.0)
+
+    def test_communication_failsafe_routes_to_an_obstacle_clear_landing_column(self):
+        config = SimConfig(seed=89773878, dt=.02, mass_kg=.113, linear_drag=.018,
+                           wind_acceleration=(-.03305521198819622, .006394407220280951, 0),
+                           gust_amplitude=.09480464117753977, sensor_noise_std=.010250280894094908,
+                           drift_m_s=.009250987382337773, communication_latency_s=.0676329050794391,
+                           packet_loss=.04433939324956449, communication_failure_after_s=1.8963,
+                           obstacles=(Obstacle((-.851, -.195, 1.5), .45),))
+        mission = CinematicPlanner().plan("reveal", target=(0, 0, 1.5), duration_s=2.8876,
+                                          radius=1.4338)
+        run = AdvancedSimulator(config).execute(mission.samples, max_steps=1500)
+        self.assertTrue(run.communication_failed)
+        self.assertTrue(run.safe_landing)
+        self.assertFalse(run.collision)
+        self.assertEqual(run.final_position[2], 0.0)
+
+    def test_default_mass_matches_documented_t6_mass_but_remains_simulated(self):
+        self.assertAlmostEqual(SimConfig().mass_kg, 0.113)
 
     def test_loss_and_comms_failure_reduce_confidence_and_stop_progress(self):
         config = SimConfig(seed=2, dt=0.02, packet_loss=1.0, communication_failure_after_s=0.05)
@@ -63,6 +111,7 @@ class IntegratedSimulationTests(unittest.TestCase):
         self.assertTrue(any(sample.communication_failed for sample in samples))
         self.assertLess(samples[-1].confidence, 0.5)
         self.assertTrue(all(sample.source == "SIMULATED" for sample in samples))
+        self.assertTrue(all(sample.failsafe_active for sample in samples if sample.communication_failed))
 
     def test_physical_transport_is_fail_closed(self):
         with self.assertRaisesRegex(RuntimeError, "disabled"):

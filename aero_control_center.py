@@ -9,18 +9,22 @@ import tkinter as tk
 from collections import deque
 from dataclasses import replace
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from aero_control import ControlRuntime
-from aero_media import AsyncMediaRecorder, AsyncPerception, LocalPlayback, render_synthetic_front
+from aero_media import (AsyncMediaRecorder, AsyncPerception, CapturedJpegPlayback,
+                        LocalPlayback, render_synthetic_front)
 from aero_mission import MODES
 from aero_scene import SceneView, WaypointEditor
 from aero_simulation import Obstacle, SimConfig, SimState
 from aero_visual_odometry import CameraCalibration, VisualOdometry
+from aero_studio_adapter import StudioT6VideoAdapter
+from aero_calibration import CalibrationAssistant
+from aero_camera_source import WebcamFrameSource
 
 try:
     import resource
@@ -41,7 +45,7 @@ class AeroControlCenter:
         self.root.geometry("1540x970")
         self.root.minsize(1220, 780)
         self.root.configure(bg=BG)
-        config = SimConfig(dt=0.02, mass_kg=1.2, linear_drag=0.18,
+        config = SimConfig(dt=0.02, mass_kg=0.113, linear_drag=0.018,
                            gust_amplitude=0.12, sensor_noise_std=0.015,
                            drift_m_s=0.002, communication_latency_s=0.04,
                            packet_loss=0.005, obstacles=(Obstacle((7, 5, 1.5), 0.8),), seed=41)
@@ -70,6 +74,11 @@ class AeroControlCenter:
         self.scene_photo = None
         self.camera_photos = []
         self.recorded_video = None
+        self.studio_video = None
+        self.webcam_source = None
+        self.live_frame = None
+        self.live_frame_source = None
+        self.live_frame_arrival = None
         self.recorded_frame = None
         self.playback_next = None
         self.playback_telemetry = None
@@ -229,6 +238,16 @@ class AeroControlCenter:
         self.media_status.pack(side="right")
         ttk.Button(telemetry, text="Abrir vídeo gravado", command=self.open_recorded_video).pack(
             fill="x", pady=(7, 0))
+        ttk.Button(telemetry, text="Reproduzir captura AERO Studio / PCAP",
+                   command=self.open_capture_replay).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Conectar vídeo T6 · protocolo Studio",
+                   command=self.open_t6_video).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Trocar perfil de câmera T6 · UDP 8080",
+                   command=self.switch_t6_camera).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Abrir webcam local selecionada",
+                   command=self.open_webcam).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Assistente de calibração visual",
+                   command=self.open_calibration_assistant).pack(fill="x", pady=(4, 0))
         tracking_row = ttk.Frame(telemetry, style="Panel.TFrame")
         tracking_row.pack(fill="x", pady=(6, 0))
         self.track_var = tk.StringVar(value="Sem alvo selecionado")
@@ -306,7 +325,7 @@ class AeroControlCenter:
         self.record_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(recordrow, text="Parar missão", command=self.stop_mission).pack(side="left", fill="x", expand=True)
 
-        media_panel = self._panel(body, "Câmeras virtuais · quadros sintéticos ou vídeo gravado")
+        media_panel = self._panel(body, "Vídeo · sintético, gravado ou ao vivo")
         media_panel.grid(row=1, column=0, sticky="nsew", padx=(0, 9))
         camera_grid = ttk.Frame(media_panel, style="Panel.TFrame")
         camera_grid.pack(fill="both", expand=True)
@@ -653,22 +672,37 @@ class AeroControlCenter:
                 self._log(f"MP4 e telemetria sincronizada fechados: {path} · {frames} quadros · "
                           f"{self.recorder.dropped_frames} descartados")
         else:
-            source_tag = "replay" if self.recorded_video else "sim"
+            if self.live_frame_source and self.live_frame is None:
+                messagebox.showinfo("Sem quadros ao vivo", "Aguarde por quadros válidos antes de iniciar a gravação.")
+                return
+            has_recorded_source = bool(self.recorded_video or self.live_frame is not None)
+            source_tag = "replay" if has_recorded_source else "sim"
             path = Path(__file__).parent / "resultados" / "control-center" / f"{source_tag}-{time.time_ns()}.mp4"
             try:
-                self.recorder.start(path, "RECORDED" if self.recorded_video else "SIMULATED")
+                media_source = (self.live_frame_source if self.live_frame is not None else
+                                "RECORDED" if self.recorded_video else "SIMULATED")
+                self.recorder.start(path, media_source)
                 self.recording_started_wall = time.monotonic()
                 self._record_frame()
                 self.record_button.configure(text="■  PARAR GRAVAÇÃO")
-                self._log(f"Gravação {'registrada' if self.recorded_video else 'sintética'} iniciada")
+                self._log(f"Gravação {'de vídeo gravado' if has_recorded_source else 'sintética'} iniciada")
             except (OSError, RuntimeError, ValueError) as exc:
                 messagebox.showerror("Gravação indisponível", str(exc))
 
     def _record_frame(self):
         if not self.recorder.active:
             return
-        if self.recorded_video and self.recorded_frame is not None:
-            frame = self.recorded_frame
+        if self.live_frame_source and self.live_frame is None:
+            try:
+                self.recorder.stop()
+            except RuntimeError:
+                pass
+            self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
+            self._log("Gravação ao vivo parada: nenhum quadro recente disponível.")
+            return
+        if (self.recorded_video and self.recorded_frame is not None) or self.live_frame is not None:
+            frame = (self.recorded_frame if self.recorded_video and self.recorded_frame is not None
+                     else self.live_frame)
             telemetry = self.playback_telemetry or {}
         else:
             state = self.runtime.last_state
@@ -676,7 +710,8 @@ class AeroControlCenter:
             telemetry = state if state else {}
         timestamp = time.monotonic() - self.recording_started_wall
         try:
-            if self.recorded_video and self.recorded_frame is not None:
+            if ((self.recorded_video and self.recorded_frame is not None) or
+                    self.live_frame is not None):
                 self.recorder.write(frame, telemetry, timestamp)
             else:
                 self.recorder.write_synthetic(position, self.framing_offset, telemetry, timestamp)
@@ -695,6 +730,15 @@ class AeroControlCenter:
             ("Vídeo", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")))
         if not path:
             return
+        if self.studio_video:
+            self.studio_video.close()
+            self.studio_video = None
+        if self.webcam_source:
+            self.webcam_source.close()
+            self.webcam_source = None
+        self.live_frame = None
+        self.live_frame_source = None
+        self.live_frame_arrival = None
         try:
             capture = LocalPlayback(path)
             first = capture.read()
@@ -719,9 +763,178 @@ class AeroControlCenter:
         self.media_status.configure(text="REPLAY + TELEMETRIA" if first.telemetry else "REPLAY · SEM TELEMETRIA",
                                     fg=AMBER)
         self.telemetry_heading.configure(text=("TELEMETRIA GRAVADA · SIMULADA" if capture.source == "SIMULATED"
+                                               else "VÍDEO T6 · SEM TELEMETRIA FÍSICA" if capture.source == "T6_VIDEO"
                                                else "TELEMETRIA GRAVADA · ARQUIVO" if capture.source == "RECORDED"
                                                else "TELEMETRIA SINTÉTICA · SEM SINCRONIA"))
         self._log(f"Mídia local aberta para análise offline: {Path(path).name}")
+
+    def open_capture_replay(self):
+        folder = filedialog.askdirectory(title="Selecionar pasta extraída pelo AERO Studio (PCAP)")
+        if not folder:
+            return
+        if self.studio_video:
+            self.studio_video.close()
+            self.studio_video = None
+        if self.webcam_source:
+            self.webcam_source.close()
+            self.webcam_source = None
+        self.live_frame = None
+        self.live_frame_source = None
+        self.live_frame_arrival = None
+        try:
+            capture = CapturedJpegPlayback(folder)
+            first = capture.read()
+            if first is None:
+                raise ValueError("A captura não contém quadros decodificados")
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Captura indisponível", str(exc))
+            return
+        if self.recorded_video:
+            self.recorded_video.close()
+        self.recorded_video = capture
+        self._use_playback_sample(first)
+        self.playback_next = capture.read()
+        self.playback_start_wall = time.monotonic()
+        self.playback_start_timestamp = first.timestamp_s
+        self.playback_paused = False
+        self.trajectory.clear()
+        self.metric_history.clear()
+        self.mission = None
+        self.playback_button.configure(text="PAUSAR REPLAY")
+        self.playback_slider.configure(to=max(1, capture.frame_count - 1))
+        self.media_status.configure(text="PCAP · QUADROS GRAVADOS", fg=AMBER)
+        self.telemetry_heading.configure(text="CAPTURA OFFLINE · SEM TELEMETRIA DE VOO")
+        self._log(f"PCAP extraído reproduzido offline: {capture.frame_count} quadros · "
+                  f"{capture.fps:.1f} FPS médio · nenhum pacote enviado")
+
+    def open_t6_video(self):
+        if os.name != "nt":
+            messagebox.showinfo("Receptor T6 preparado",
+                                "O receptor real depende do adaptador Wi-Fi e da sessão Windows. "
+                                "Reproduza uma captura PCAP nesta bancada Linux.")
+            return
+        session = filedialog.askopenfilename(title="Selecionar sessão ativa do AERO Studio",
+                                              filetypes=(("Sessão JSON", "*.json"),))
+        if not session:
+            return
+        if not messagebox.askyesno(
+                "Vídeo T6, sem voo",
+                "Confirme que o launcher AERO Studio está em sessão supervisionada e que o receptor do Studio foi parado, "
+                "com as hélices removidas e as regras de isolamento ativas. "
+                "O receptor envia somente os pedidos de vídeo Bv/By em UDP 8080; "
+                "a porta de controle 8090 permanece bloqueada. Nenhum motor será acionado."):
+            return
+        try:
+            if self.studio_video:
+                self.studio_video.close()
+                self.studio_video = None
+            if self.webcam_source:
+                self.webcam_source.close()
+                self.webcam_source = None
+            if self.recorded_video:
+                self.recorded_video.close()
+                self.recorded_video = None
+            self.studio_video = StudioT6VideoAdapter(session)
+            self.studio_video.start()
+            self.live_frame = None
+            self.live_frame_source = "T6_VIDEO"
+            self.live_frame_arrival = None
+            self.media_status.configure(text="T6 · VÍDEO SOMENTE", fg=AMBER)
+            self.telemetry_heading.configure(text="VÍDEO T6 · SEM TELEMETRIA FÍSICA")
+            self._log("Receptor AERO Studio iniciado. Canal 8090 bloqueado; nenhum controle de voo disponível.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("Receptor T6 indisponível", str(exc))
+
+    def switch_t6_camera(self):
+        if not self.studio_video or not self.studio_video.running:
+            messagebox.showinfo("Câmera T6 indisponível", "Inicie primeiro o receptor guardado do AERO Studio.")
+            return
+        current = (self.t6_frame.shape[1], self.t6_frame.shape[0]) if self.t6_frame is not None else None
+        target = (240, 320) if current == (640, 480) else (640, 480)
+        try:
+            self.studio_video.request_camera(target)
+            self._log(f"Solicitada troca de perfil de vídeo T6 para {target[0]}×{target[1]} via protocolo Studio.")
+        except (RuntimeError, ValueError) as exc:
+            messagebox.showerror("Troca de câmera indisponível", str(exc))
+
+    def open_webcam(self):
+        device = simpledialog.askinteger("Webcam local",
+                                         "Informe o índice OpenCV da câmera local (ex.: 0):",
+                                         minvalue=0, parent=self.root)
+        if device is None:
+            return
+        try:
+            if self.studio_video:
+                self.studio_video.close()
+                self.studio_video = None
+            if self.webcam_source:
+                self.webcam_source.close()
+            if self.recorded_video:
+                self.recorded_video.close()
+                self.recorded_video = None
+            self.webcam_source = WebcamFrameSource(device)
+            self.webcam_source.start()
+            self.live_frame = None
+            self.live_frame_source = "WEBCAM"
+            self.live_frame_arrival = None
+            self.media_status.configure(text=f"WEBCAM LOCAL · ÍNDICE {device}", fg=AMBER)
+            self.telemetry_heading.configure(text="WEBCAM LOCAL · SEM TELEMETRIA DE VOO")
+            self._log(f"Webcam local {device} selecionada explicitamente; nenhum adaptador foi varrido.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            messagebox.showerror("Webcam indisponível", str(exc))
+
+    def open_calibration_assistant(self):
+        assistant = CalibrationAssistant()
+        board_path = filedialog.asksaveasfilename(title="Salvar tabuleiro de calibração imprimível",
+                                                   defaultextension=".svg",
+                                                   filetypes=(("SVG vetorial", "*.svg"),))
+        if not board_path:
+            return
+        try:
+            assistant.save_checkerboard(board_path)
+        except OSError as exc:
+            messagebox.showerror("Tabuleiro indisponível", str(exc))
+            return
+        images = filedialog.askopenfilenames(title="Selecionar ao menos três imagens da mesma câmera",
+                                              filetypes=(("Imagens", "*.png *.jpg *.jpeg *.bmp"),))
+        if not images:
+            messagebox.showinfo("Tabuleiro criado", f"Tabuleiro A4 salvo em {board_path}. "
+                                "Capture imagens em posições variadas para calibrar.")
+            return
+        camera_id = simpledialog.askstring("Identificador da câmera",
+                                           "Informe um identificador estável (ex.: t6:frontal ou usb:0):",
+                                           parent=self.root)
+        if not camera_id:
+            return
+        frames = [cv2.imread(path, cv2.IMREAD_COLOR) for path in images]
+        if any(frame is None for frame in frames):
+            messagebox.showwarning("Imagem indisponível", "Uma ou mais imagens não puderam ser decodificadas.")
+            return
+        try:
+            qualities = [assistant.inspect_frame(frame) for frame in frames]
+        except ValueError as exc:
+            messagebox.showwarning("Imagem indisponível", str(exc))
+            return
+        good = sum(item.found and item.corner_count == item.expected_corners for item in qualities)
+        quality_text = ", ".join(f"{Path(path).name}: {'OK' if item.found else 'rejeitada'}"
+                                  f" ({item.corner_count}/{item.expected_corners} cantos, "
+                                  f"nitidez {item.sharpness:.0f})"
+                                  for path, item in zip(images, qualities))
+        if good < 3:
+            messagebox.showwarning("Qualidade insuficiente", f"Somente {good} vistas utilizáveis.\n{quality_text}")
+            return
+        try:
+            parameters = assistant.calibrate(camera_id, frames)
+            store = (Path(__file__).parent / "resultados" / "control-center" /
+                     "camera-calibrations.json")
+            assistant.save(store, parameters)
+        except (OSError, ValueError, cv2.error) as exc:
+            messagebox.showerror("Calibração não concluída", str(exc))
+            return
+        messagebox.showinfo("Calibração salva",
+                            f"{camera_id}: {parameters.view_count} vistas válidas · "
+                            f"erro de reprojeção {parameters.reprojection_error_px:.3f} px\n"
+                            f"Parâmetros: {store}\nEscala de cena: relativa; sem posição absoluta.\n{quality_text}")
 
     def _use_playback_sample(self, sample):
         self.recorded_frame = sample.frame
@@ -763,6 +976,30 @@ class AeroControlCenter:
         state = self.runtime.last_state
         position = state.position if state else (0, 0, 0.3)
         front = self._synthetic_front(position)
+        if self.studio_video:
+            incoming = self.studio_video.poll_frame()
+            if incoming is not None:
+                self.live_frame = incoming[0]
+                self.live_frame_arrival = time.monotonic()
+            while (event := self.studio_video.poll_event()) is not None:
+                self._log(str(event))
+        if self.webcam_source:
+            incoming = self.webcam_source.poll()
+            if incoming is not None:
+                self.live_frame = incoming[0]
+                self.live_frame_arrival = time.monotonic()
+            while (event := self.webcam_source.poll_event()) is not None:
+                self._log(str(event))
+        if self.live_frame_source:
+            if (self.live_frame is not None and self.live_frame_arrival is not None and
+                    time.monotonic() - self.live_frame_arrival <= 2.0):
+                front = cv2.resize(self.live_frame, (320, 180))
+            else:
+                self.live_frame = None
+                front = np.zeros((180, 320, 3), dtype=np.uint8)
+                label = "T6 VIDEO SEM SINAL" if self.live_frame_source == "T6_VIDEO" else "WEBCAM SEM SINAL"
+                cv2.putText(front, label, (26, 92), cv2.FONT_HERSHEY_SIMPLEX,
+                            .75, (82, 187, 245), 2, cv2.LINE_AA)
         if self.recorded_video:
             if self.playback_next is not None and not self.playback_paused:
                 elapsed = time.monotonic() - self.playback_start_wall + self.playback_start_timestamp
@@ -781,7 +1018,8 @@ class AeroControlCenter:
                     (211, 229, 238), 1, cv2.LINE_AA)
         now = time.monotonic()
         if now - self.last_perception_time >= .5:
-            source = "RECORDED" if self.recorded_video else "SIMULATED"
+            source = (self.live_frame_source if self.live_frame_source else
+                      "RECORDED" if self.recorded_video else "SIMULATED")
             self.perception.submit(front, source)
             self.last_perception_time = now
         outcome = self.perception.poll()
@@ -1035,6 +1273,10 @@ class AeroControlCenter:
                 self.recorder.stop()
             except RuntimeError as exc:
                 self._log(f"Falha ao fechar gravação: {exc}")
+        if self.studio_video:
+            self.studio_video.close(wait=False)
+        if self.webcam_source:
+            self.webcam_source.close(wait=False)
         if self.recorded_video:
             self.recorded_video.close()
         self.perception.close(wait=True)

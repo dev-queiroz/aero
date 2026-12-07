@@ -14,6 +14,21 @@ class StressTests(unittest.TestCase):
         self.assertEqual(sum(first["summary"][key] for key in
                              ("completed", "collision", "communication_failure", "incomplete")), 20)
         self.assertTrue(all(row["source"] == "SIMULATED" for row in first["runs"]))
+        self.assertTrue(all("obstacle_centers_m" in row and
+                            "nominal_min_obstacle_clearance_m" in row for row in first["runs"]))
+        self.assertEqual(first["summary"]["unexpected_collision"], 0)
+        summary = first["summary"]
+        self.assertEqual(summary["collision"], summary["expected_collision"])
+        self.assertEqual(summary["communication_failures_observed"],
+                         summary["communication_failsafe_landings"] +
+                         summary["communication_failsafe_collisions"] +
+                         summary["communication_failsafe_unresolved"])
+        self.assertEqual(summary["communication_failures_injected"],
+                         summary["communication_failures_observed"] +
+                         summary["communication_failures_not_observed"])
+        self.assertTrue(all("communication_failure_observed" in row and
+                            "safe_landing" in row and "simulation_config" in row
+                            for row in first["runs"]))
 
 
 if __name__ == "__main__":

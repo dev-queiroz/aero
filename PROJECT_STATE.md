@@ -3,6 +3,30 @@
 Atualizado: 2026-12-07
 Base da Fase 03: commit `c585529` em `main`. A seção da Fase 02 abaixo preserva o histórico anterior.
 
+## Fase 04 — integração e confiabilidade
+
+Base de código desta continuação: commit `e32478f`. Evidências detalhadas, parâmetros e limitações em [`FASE04_RELIABILITY.md`](FASE04_RELIABILITY.md).
+
+- `aero_simulation.py`: padrão de massa atualizado para 0,113 kg conforme informação documentada do T6 fornecida para esta fase. Arrasto translacional padrão 0,018 N·s/m foi escalado a partir do valor anterior para preservar o amortecimento aproximado; inércia, arrasto angular, força/torque máximos e bateria seguem estimativas não medidas. Falha de link aciona somente no simulador uma descida local, com seleção de coluna livre, deslocamento lateral quando necessário e velocidade de toque pré-recorte registrada. Não é failsafe físico nem modelo validado.
+- `aero_stress.py`: cada execução agora registra configuração completa, obstáculo, missão, distância mínima da rota sem o obstáculo, contagem de falhas injetadas/observadas e pouso/collision durante failsafe. Repetições de 300 execuções: semente `20261207`: 266 completas, 12 colisões esperadas por interseção da rota, 0 inesperadas, 22/22 falhas observadas com pouso simulado e 0 incompletas (3,95 s); semente `42`: 257, 21, 0, 22/22, 0 (3,99 s); semente `20261208`: 255, 24, 0, 21/21, 0 (4,28 s). As colisões são cenários em que o obstáculo aleatório atravessa a rota; ainda não existe desvio de obstáculo.
+- A auditoria da execução anterior confirmou as 13 colisões da Fase 03 como interseções de obstáculos de raio 0,45 m com as rotas nominais, não crashes numéricos. 12 sementes ainda colidem com o perfil de massa/arrasto revisado; uma deixou de colidir sob essa alteração. As falhas anteriores encerravam comandos e deixavam a aeronave simulada cair; agora a mesma classe de falha tem resposta autônoma **simulada** e critérios de toque medidos antes de clipping do solo.
+- `aero_media.py`: `CapturedJpegPlayback` lê `quadros.csv`/JPEGs produzidos pelo AERO Studio/PCAP, limita a caminhos locais no diretório selecionado e preserva timestamps relativos. O Control Center oferece replay offline desta captura.
+- `aero_camera_source.py`: webcam explicitamente selecionada, worker independente, fila de último quadro e métricas de cadência; nenhum dispositivo é varrido ou aberto automaticamente. `aero_studio_adapter.py` reutiliza o receptor/guarda do Studio em Windows, com escolha confirmada de perfil Bv/By e sem interface de voo. O Control Center permite as fontes sintética, arquivo, PCAP, webcam ou T6_VIDEO. Vídeo ao vivo usa origem explícita e telemetria física não é inventada.
+- `aero_calibration.py` e Control Center: tabuleiro SVG imprimível, qualidade por imagem, calibração intrínseca/erro de reprojeção e persistência por identificador de câmera. Testes usam imagens sintéticas; sem imagens/calibração de uma câmera física. A escala da odometria monocular permanece relativa.
+- `assistente_bancada_windows.ps1` / `ASSISTENTE_BANCADA_WINDOWS.md`: inventário de rede/câmeras somente leitura, diagnóstico local, coleta de evidências e revisão de captura gravada. Testes estáticos não encontraram comandos de alteração automática de rede. `pwsh` não existe nesta bancada; script não foi executado no Windows.
+- Regressão completa em X11/Linux: `DISPLAY=:1 .aero-venv/bin/python -m unittest discover -q` — **84 testes passaram**; `compileall` e `git diff --check` passaram. A interface capturada em [phase4-control-center.png](resultados/control-center/phase4-control-center.png), 1540×970.
+- Benchmark de UI local: 4,011 s, arquivo SIMULATED 640×360 a 24 FPS nominais, 85 quadros/21,193 FPS observados, intervalo mediano 45,162 ms/P95 52,500 ms, zero descarte, CPU 68,2% de um núcleo, RSS amostrado máximo 264,4 MB e pico inicial 947,5 MB. Essa configuração não sustenta os 24 FPS solicitados; os resultados são específicos da bancada.
+- Nenhum motor, rede do host, voo físico ou compra foi acionado. Os receptores T6, webcam real e assistente PowerShell não puderam ser exercitados neste Linux sem AX201/Windows/T6.
+
+### Pendências técnicas priorizadas
+
+1. Validar o adaptador AERO Studio/Control Center no Windows dentro da sessão supervisionada, após parar o receptor do Studio, verificando vídeos e a guarda de UDP/8090; coletar resolução, FPS, perdas e logs sem telemetria inventada.
+2. Reproduzir capturas PCAP reais e testar webcam identificada, gravação/replay e calibração com pelo menos três vistas reais por câmera/resolução; o modo PowerShell e o hardware não estão disponíveis nesta bancada.
+3. Desenvolver e avaliar replanejamento em torno dos obstáculos que cruzam rotas; por enquanto o comportamento correto é classificar e interromper a colisão simulada.
+4. Ampliar avaliações quantitativas de fluxo/VO e validação de massa, inércia, arrasto e pouso com evidência independente. Valores físicos e failsafe continuam estimativas/simulação, sem autorização para atuação de motores.
+
+Sem cronograma por datas; cada pendência depende da evidência ou do acesso acima.
+
 ## Fase 03 — estado e evidências desta bancada
 
 - O proprietário informou que **as oito verificações manuais da Fase 02 passaram** na bancada Linux. Esta aprovação foi comunicada pelo usuário; os registros individuais não foram fornecidos e não são apresentados como verificações repetidas nesta fase.

@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import threading
+import csv
 from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -22,7 +23,7 @@ import numpy as np
 from aero_perception import PerceptionPipeline
 
 
-SOURCES = frozenset(("SIMULATED", "RECORDED"))
+SOURCES = frozenset(("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM"))
 
 
 def render_synthetic_front(position, framing_offset=0.0, resolution=(320, 180)):
@@ -48,7 +49,7 @@ def render_synthetic_front(position, framing_offset=0.0, resolution=(320, 180)):
 
 def _source(value: str) -> str:
     if value not in SOURCES:
-        raise ValueError("media source must be SIMULATED or RECORDED")
+        raise ValueError("media source must be SIMULATED, RECORDED, T6_VIDEO, or WEBCAM")
     return value
 
 
@@ -423,4 +424,76 @@ class LocalPlayback:
         return self
 
     def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+
+class CapturedJpegPlayback:
+    """Offline playback of the JPEG folder produced by AERO Studio's PCAP path."""
+
+    def __init__(self, folder: os.PathLike | str):
+        root = Path(folder).expanduser().resolve(strict=True)
+        manifest = root / "quadros.csv"
+        with manifest.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            required = {"flow", "header_bytes", "unix_seconds", "jpeg"}
+            if not reader.fieldnames or not required.issubset(reader.fieldnames):
+                raise ValueError("invalid AERO capture frame manifest")
+            rows = list(reader)
+        if not rows:
+            raise ValueError("AERO capture contains no decoded frames")
+        stream = (rows[0]["flow"], rows[0]["header_bytes"])
+        if (not re.fullmatch(r"[A-Za-z0-9._-]+", stream[0]) or
+                not re.fullmatch(r"\d+", stream[1])):
+            raise ValueError("capture stream identifier is invalid")
+        rows = [row for row in rows if (row["flow"], row["header_bytes"]) == stream]
+        timestamps = []
+        paths = []
+        stream_dir = (root / f"{stream[0]}_h{stream[1]}").resolve()
+        try:
+            stream_dir.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("capture stream folder must stay inside its selected root") from exc
+        for row in rows:
+            timestamp = float(row["unix_seconds"])
+            if not math.isfinite(timestamp) or (timestamps and timestamp < timestamps[-1]):
+                raise ValueError("capture timestamps must be finite and monotonic")
+            filename = Path(row["jpeg"])
+            if filename.name != row["jpeg"] or filename.suffix.lower() not in (".jpg", ".jpeg"):
+                raise ValueError("capture frame path must be a local JPEG filename")
+            path = (stream_dir / filename).resolve(strict=True)
+            if path.parent != stream_dir or not path.is_file():
+                raise ValueError("capture frame is outside its stream folder")
+            timestamps.append(timestamp)
+            paths.append(path)
+        self.paths = tuple(paths)
+        self._timestamps = tuple(value - timestamps[0] for value in timestamps)
+        self.frame_count = len(paths)
+        intervals = [b - a for a, b in zip(self._timestamps, self._timestamps[1:]) if b > a]
+        self.fps = 1 / (sum(intervals) / len(intervals)) if intervals else 0.0
+        self.source = "RECORDED"
+        self._index = 0
+
+    def read(self) -> PlaybackSample | None:
+        if self._index >= self.frame_count:
+            return None
+        index = self._index
+        image = cv2.imread(str(self.paths[index]), cv2.IMREAD_COLOR)
+        if image is None:
+            raise OSError(f"captured JPEG cannot be decoded: {self.paths[index].name}")
+        self._index += 1
+        return PlaybackSample(index, self._timestamps[index], image, None, self.source)
+
+    def seek(self, frame_index: int) -> PlaybackSample | None:
+        if not isinstance(frame_index, int) or not 0 <= frame_index < self.frame_count:
+            raise ValueError("frame index outside capture")
+        self._index = frame_index
+        return self.read()
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
         self.close()

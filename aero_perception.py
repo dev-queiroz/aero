@@ -39,8 +39,8 @@ class PerceptionPipeline:
         self.selected_track_id = track_id
 
     def process(self, frame, source="RECORDED"):
-        if source not in ("SIMULATED", "RECORDED"):
-            raise ValueError("AI pipeline accepts simulated or recorded media only")
+        if source not in ("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM"):
+            raise ValueError("AI pipeline accepts simulated, recorded, guarded T6, or local webcam frames only")
         start = time.perf_counter()
         raw = self.detector.detect(frame) if self.detector is not None else []
         tracked = self.tracker.update(raw)

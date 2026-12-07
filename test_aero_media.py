@@ -9,7 +9,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from aero_media import AsyncMediaRecorder, AsyncPerception, LocalMediaRecorder, LocalPlayback
+from aero_media import (AsyncMediaRecorder, AsyncPerception, CapturedJpegPlayback,
+                        LocalMediaRecorder, LocalPlayback)
 
 
 class SlowPipeline:
@@ -57,7 +58,7 @@ class LocalMediaTests(unittest.TestCase):
                 time.sleep(0.01)
             else:
                 self.fail("selected track was not processed")
-            with self.assertRaisesRegex(ValueError, "SIMULATED or RECORDED"):
+            with self.assertRaisesRegex(ValueError, "SIMULATED.*RECORDED"):
                 worker.submit(frame, "LIVE")
         finally:
             worker.close(wait=True)
@@ -87,10 +88,65 @@ class LocalMediaTests(unittest.TestCase):
                 sample = replay.seek(1)
                 self.assertEqual(sample.telemetry["altitude_m"], 2)
 
+    def test_pcap_extracted_jpegs_replay_with_capture_timestamps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stream = root / "udp-flow_h8"
+            stream.mkdir()
+            rows = []
+            for index, timestamp in enumerate((100.25, 100.5)):
+                path = stream / f"frame-{index}.jpg"
+                cv2.imwrite(str(path), np.full((24, 32, 3), index * 60, np.uint8))
+                rows.append({"flow": "udp-flow", "header_bytes": "8",
+                             "unix_seconds": str(timestamp), "jpeg": path.name})
+            import csv
+            with (root / "quadros.csv").open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
+                writer.writeheader()
+                writer.writerows(rows)
+            with CapturedJpegPlayback(root) as replay:
+                self.assertEqual(replay.frame_count, 2)
+                first = replay.read()
+                second = replay.read()
+                self.assertEqual(first.timestamp_s, 0.0)
+                self.assertEqual(second.timestamp_s, 0.25)
+                self.assertEqual(first.source, "RECORDED")
+                self.assertEqual(second.frame.shape[:2], (24, 32))
+                self.assertIsNone(replay.read())
+                self.assertEqual(replay.seek(0).frame_index, 0)
+
+    def test_pcap_capture_manifest_cannot_escape_selected_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "quadros.csv").write_text(
+                "flow,header_bytes,unix_seconds,jpeg\n../../outside,8,1,frame.jpg\n",
+                encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "stream identifier"):
+                CapturedJpegPlayback(root)
+
+    def test_local_webcam_and_guarded_t6_frames_are_valid_perception_sources(self):
+        worker = AsyncPerception(pipeline_factory=SlowPipeline)
+        try:
+            frame = np.full((16, 16, 3), 42, np.uint8)
+            for source in ("T6_VIDEO", "WEBCAM"):
+                sequence = worker.submit(frame, source)
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    report = worker.poll()
+                    if report is not None and report.sequence == sequence:
+                        self.assertEqual(report.source, source)
+                        self.assertEqual(report.result["source"], source)
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail(f"{source} frame was not processed")
+        finally:
+            worker.close(wait=True)
+
     def test_recording_rejects_live_source_and_remote_urls_before_opening_video(self):
         with tempfile.TemporaryDirectory() as folder:
             recorder = LocalMediaRecorder(fps=15, resolution=(96, 64))
-            with self.assertRaisesRegex(ValueError, "SIMULATED or RECORDED"):
+            with self.assertRaisesRegex(ValueError, "SIMULATED.*RECORDED"):
                 recorder.start(Path(folder) / "bad.mp4", source="LIVE")
             with self.assertRaisesRegex(ValueError, "local"):
                 recorder.start("rtsp://example.invalid/live", source="SIMULATED")

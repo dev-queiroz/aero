@@ -22,3 +22,11 @@ O Windows pede elevação para criar regras temporárias. O lançador confirma A
 ## Evidência
 
 O modelo vem da distribuição oficial YOLOX, SHA-256 `427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7`. OpenCV 5.1.0.95 e NumPy 2.5.5 foram instalados no ambiente AERO existente. O Studio foi exercitado com JPEGs reais gravados do T6 em 640×480. A interface processou os quadros, gravou e reabriu MP4 e salvou foto. Detecção e rastreamento foram verificados também em imagens de referência. A primeira sessão ao vivo da interface e o mapeamento físico das lentes seguem sem validação. [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0) · [Evidências de validação](resultados/studio-validacao/)
+
+## Control Center: fontes integradas
+
+O Control Center aceita vídeo local, uma pasta extraída pelo caminho PCAP do Studio (`quadros.csv` e JPEGs), uma webcam local escolhida pelo índice, a câmera sintética e, no Windows, o receptor ao vivo do Studio. Replay de PCAP mantém os timestamps relativos e não envia pacotes. Webcam e vídeo T6 usam uma fila de quadro mais recente em worker separado. O processamento é local; vídeo recebido não cria telemetria física.
+
+Para integrar o receptor ao vivo, inicie a sessão supervisionada pelo procedimento acima. No Studio, use **Parar** para fechar o receptor do Studio, mantendo a janela e o launcher da sessão abertos para conservar a guarda ativa. No Control Center, selecione o JSON `sessao-*.json` em `resultados/studio/` e confirme a solicitação. O Control Center reutiliza `Source.live` e `guard_live`: `Bv` inicia o serviço e `By` pode trocar o perfil validado de câmera, ambos em UDP/8080. As regras da sessão bloqueiam UDP/8090 e TCP para o endereço do T6. Não há interface ou adaptador de comando de voo no Control Center. Fechar o Studio encerra a sessão e retira suas regras temporárias; encerre também o receptor do Control Center antes disso.
+
+Esta ponte foi testada por importação, contratos de fila, validação da sessão e recusa no Linux. Não foi testada em Windows, AX201 ou T6 nesta bancada; a validade das regras de sessão ao iniciar uma segunda aplicação não foi confirmada em campo. Não inicie duas recepções simultâneas.

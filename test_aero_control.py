@@ -56,7 +56,7 @@ class ControlCoreTests(unittest.TestCase):
         self.assertGreater(second.fps, 0)
         self.assertGreaterEqual(second.latency_ms, 0)
         self.assertEqual(second.source, "RECORDED")
-        with self.assertRaisesRegex(ValueError, "simulated or recorded"):
+        with self.assertRaisesRegex(ValueError, "simulated, recorded"):
             pipeline.process(frame, source="LIVE")
 
     def test_synthetic_video_recording_writes_and_closes_local_file(self):
