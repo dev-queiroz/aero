@@ -1,0 +1,537 @@
+{
+  "dataset": "Open Images V7 validation, CC BY 2.0 listed images / CC BY 4.0 annotations",
+  "sample_selection": "SHA-256(ImageID) order, first 5 usable images per selected class; image ID unique; no rotations; original size <=1 MB; no group/depiction boxes",
+  "classes": [
+    "person",
+    "car",
+    "dog",
+    "cat"
+  ],
+  "metadata_sources": {
+    "metadata.csv": "https://storage.googleapis.com/openimages/2018_04/validation/validation-images-with-rotation.csv",
+    "boxes.csv": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
+    "classes.csv": "https://storage.googleapis.com/openimages/v7/oidv7-class-descriptions-boxable.csv"
+  },
+  "license_notice": "Each selected Flickr landing page displayed CC BY 2.0 at sampling time; rights may change; verify again before redistribution.",
+  "unavailable": [
+    {
+      "id": "7e545aad7ca177ab",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "b7701f7bed474664",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "93d9a890f082e9e8",
+      "reason": "ValueError"
+    },
+    {
+      "id": "7d9476609283f3dc",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "e2ba4466d406bb77",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "ad938e26f29d292a",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "377124bb7d32d9d3",
+      "reason": "HTTPError"
+    },
+    {
+      "id": "82322189e6f3e00e",
+      "reason": "HTTPError"
+    }
+  ],
+  "images": [
+    {
+      "id": "3a11c6ec6ecd59e6",
+      "file": "3a11c6ec6ecd59e6.jpg",
+      "sha256": "94140d0e1fe4a9ffe5b6b7e60af5e5154529d452a364691c1bcbb7c911740968",
+      "author": "Beauty Architect",
+      "title": "Carolina Herrera Spring 2010 - Abstract",
+      "original_url": "https://farm7.staticflickr.com/4010/4268719704_d26ec43dba_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/imroanne/4268719704",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "person",
+          "box_normalized": [
+            0.134375,
+            0.0,
+            0.334375,
+            0.39375
+          ]
+        }
+      ]
+    },
+    {
+      "id": "d41bc9694ebff68e",
+      "file": "d41bc9694ebff68e.jpg",
+      "sha256": "193a435ff451fd1e9cbcb4020db7f2567814843992011fdb696d772b959c2554",
+      "author": "Yahoo",
+      "title": "Yahoo! of my eye",
+      "original_url": "https://c7.staticflickr.com/3/2620/4035228080_efcd615d5c_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/yodelanecdotal/4035228080",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "person",
+          "box_normalized": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f00bd435808c9081",
+      "file": "f00bd435808c9081.jpg",
+      "sha256": "87de351e53501bd5496cd2208dcfc3bfa8e16d1c47d67d921116f2e18fe39cdf",
+      "author": "curated by Gary Bridgman",
+      "title": "dinner stop, Mississippi R., off Kangaroo Point, Arkansas",
+      "original_url": "https://farm2.staticflickr.com/183/409594683_a3d3c860d0_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/wolfriver/409594683",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "person",
+          "box_normalized": [
+            0.2240356,
+            0.37582418,
+            0.33531156,
+            0.578022
+          ]
+        },
+        {
+          "label": "person",
+          "box_normalized": [
+            0.4050445,
+            0.41758242,
+            0.53264093,
+            0.62417585
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7484adc5ee36ff13",
+      "file": "7484adc5ee36ff13.jpg",
+      "sha256": "6dd5b803d8f70f53940bbe6694d867ee11393d5c34a0985b78ec0a678077d275",
+      "author": "Paul Lamere",
+      "title": "An Analysis of ISMIR Proceedings: Patterns of Authorship, Topic, and Citation",
+      "original_url": "https://farm4.staticflickr.com/2749/4050326455_c3b473f57a_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/plamere/4050326455/",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "person",
+          "box_normalized": [
+            0.596875,
+            0.03125,
+            0.8828125,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "1b8d1d161bf4396b",
+      "file": "1b8d1d161bf4396b.jpg",
+      "sha256": "915797f82c01a0eeb1910e87259f324d32880fbba121525613440d5a1fbae226",
+      "author": "Samu",
+      "title": "Medios de transporte diferentes...",
+      "original_url": "https://c4.staticflickr.com/1/4/4477792_f42fe9206e_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/samualpedrete/4477792",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "person",
+          "box_normalized": [
+            0.014285714,
+            0.01863354,
+            0.8857143,
+            0.757764
+          ]
+        }
+      ]
+    },
+    {
+      "id": "822d56e5fca1ea1b",
+      "file": "822d56e5fca1ea1b.jpg",
+      "sha256": "1a70fa5dbec1cc383d425c0f50d731b2de7195658526dc05eb1c32a15c3e2cd0",
+      "author": "Ian Dick",
+      "title": "forza_custom",
+      "original_url": "https://c4.staticflickr.com/1/30/37889635_cfe10a91ef_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/ian_d/37889635",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "car",
+          "box_normalized": [
+            0.004761905,
+            0.04,
+            1.0,
+            0.8742857
+          ]
+        }
+      ]
+    },
+    {
+      "id": "eb92e1d9b9c03d6a",
+      "file": "eb92e1d9b9c03d6a.jpg",
+      "sha256": "9c30588e758384db74424d8ff6bea314313a84e1786e7244fefc17cf44265a80",
+      "author": "red, white, and black eyes forever",
+      "title": "Untitled",
+      "original_url": "https://c3.staticflickr.com/4/3061/5701300539_df7dfe99f1_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/pcrean/5701300539",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "car",
+          "box_normalized": [
+            0.0,
+            0.0,
+            0.9982699,
+            0.9981132
+          ]
+        }
+      ]
+    },
+    {
+      "id": "379af54f8557b9ae",
+      "file": "379af54f8557b9ae.jpg",
+      "sha256": "6b226e2aec36da0b90d1162edcad29a8047aa1613a1aad46fab4dfdc91587c2d",
+      "author": "durdaneta",
+      "title": "Flared Beetle #volkswagen #volkswagenbeetle #volkstagram #beetle #beetlebug #beetlelove #morninautos #soloparking #chivera #germancar #mugshots #headlights",
+      "original_url": "https://c7.staticflickr.com/1/658/20682488820_69ba10bebd_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/diego440/20682488820",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "car",
+          "box_normalized": [
+            0.0708502,
+            0.27125505,
+            0.96153843,
+            0.88461536
+          ]
+        },
+        {
+          "label": "car",
+          "box_normalized": [
+            0.8016194,
+            0.34615386,
+            1.0,
+            0.6376518
+          ]
+        }
+      ]
+    },
+    {
+      "id": "3e2306f2cf4b2c67",
+      "file": "3e2306f2cf4b2c67.jpg",
+      "sha256": "f60e55f6013ce38886426c24f028fa37656d0632863f68d99bfc06e1d2c086c6",
+      "author": "Mic",
+      "title": "Brive-la-Gaillarde, Corrèze - France",
+      "original_url": "https://farm8.staticflickr.com/3016/4028415215_1e81831f57_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/micsworld/4028415215",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "car",
+          "box_normalized": [
+            0.08562197,
+            0.08064516,
+            0.9579968,
+            0.9435484
+          ]
+        }
+      ]
+    },
+    {
+      "id": "40ab29a060cb9eb4",
+      "file": "40ab29a060cb9eb4.jpg",
+      "sha256": "79618a25a43860e448e5ce4a218ca28065f9e231ac8bc7ba8a1307bd430e7943",
+      "author": "Mic",
+      "title": "Capbreton, Landes - France",
+      "original_url": "https://farm5.staticflickr.com/4080/4995005335_1ef68f40b5_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/micsworld/4995005335",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "car",
+          "box_normalized": [
+            0.10952381,
+            0.21560575,
+            0.87777776,
+            0.92402464
+          ]
+        },
+        {
+          "label": "car",
+          "box_normalized": [
+            0.95555556,
+            0.4106776,
+            1.0,
+            0.6694045
+          ]
+        }
+      ]
+    },
+    {
+      "id": "2c2c60658d188299",
+      "file": "2c2c60658d188299.jpg",
+      "sha256": "029f6ce662b510f37ff85574dab557b6394ff62544b0de76dad963864ffa12ac",
+      "author": "Sam Beckwith",
+      "title": "Thom Yorkie",
+      "original_url": "https://c2.staticflickr.com/3/2060/2528526432_8150112b85_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/sambeckwith/2528526432",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "dog",
+          "box_normalized": [
+            0.085,
+            0.065625,
+            0.52,
+            0.9625
+          ]
+        }
+      ]
+    },
+    {
+      "id": "52e01fd58bfeea97",
+      "file": "52e01fd58bfeea97.jpg",
+      "sha256": "9b524a16499b9d4e3af7f4beec8d0ddb726579a4cf72deda897efe9b8009d145",
+      "author": "Stephen Pierzchala",
+      "title": "Ember, the @oreillymedia wonder dog. #perfmatters #velocityconf #servicedog",
+      "original_url": "https://farm8.staticflickr.com/7374/10330786996_bb99350fee_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/spierzchala/10330786996/",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "dog",
+          "box_normalized": [
+            0.19314079,
+            0.1064982,
+            0.78880864,
+            0.98916966
+          ]
+        }
+      ]
+    },
+    {
+      "id": "01125dd72c09cc5a",
+      "file": "01125dd72c09cc5a.jpg",
+      "sha256": "5251c6f9c200714986bc18bdb82e119578b0c783c75bfdcd5d5158f0b905c0eb",
+      "author": "dad1_",
+      "title": "Nieces and nephuewes",
+      "original_url": "https://c3.staticflickr.com/7/6120/6345634299_e26a6a567d_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/peterwright/6345634299",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "dog",
+          "box_normalized": [
+            0.53055555,
+            0.75416666,
+            0.75555557,
+            0.90416664
+          ]
+        }
+      ]
+    },
+    {
+      "id": "18595c77dbfb50dd",
+      "file": "18595c77dbfb50dd.jpg",
+      "sha256": "2ca6f91929f0554787f9b18bbf624cf9465ed1760dc8cc3a54f1ff693a29efd6",
+      "author": "HenryCountyHumaneSociety",
+      "title": "Tikki",
+      "original_url": "https://c6.staticflickr.com/6/5132/5388897222_bb2f867591_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/52152217@N03/5388897222",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "dog",
+          "box_normalized": [
+            0.13333334,
+            0.13777778,
+            0.73,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "92a4ab794f725c2f",
+      "file": "92a4ab794f725c2f.jpg",
+      "sha256": "e2476879becf2ec140c4e69cdd2443680dcb68cf9db322c219be56371fc7e3ba",
+      "author": "Kinjeng Submiter",
+      "title": "english-bulldog-puppies",
+      "original_url": "https://c8.staticflickr.com/3/2501/4215828323_0e73361a2e_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/kinjengsubmiter/4215828323",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "dog",
+          "box_normalized": [
+            0.04,
+            0.088452086,
+            0.95111114,
+            0.972973
+          ]
+        }
+      ]
+    },
+    {
+      "id": "9fc1d035c7b422ea",
+      "file": "9fc1d035c7b422ea.jpg",
+      "sha256": "3dc1a0be7ed4eb910dc5f9b24e9b7a787a2b6f29255e6a30d83c5829c6bbfef7",
+      "author": "Heidi De Vries",
+      "title": "meow",
+      "original_url": "https://c3.staticflickr.com/1/23/33825850_6de9c93ae2_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/veritatem/33825850",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.12847222,
+            0.25,
+            0.8576389,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "afea620099754710",
+      "file": "afea620099754710.jpg",
+      "sha256": "b06a76e0cf88c370d356505441f626484b189d348d4da204338f3e436051b88b",
+      "author": "firegrind",
+      "title": "feral cats, tarifa",
+      "original_url": "https://farm1.staticflickr.com/6154/6141622052_779b66b143_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/firegrind/6141622052",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.221875,
+            0.32083333,
+            0.50625,
+            0.68958336
+          ]
+        },
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.2984375,
+            0.43958333,
+            0.6640625,
+            0.9270833
+          ]
+        },
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.328125,
+            0.0875,
+            0.725,
+            0.5
+          ]
+        }
+      ]
+    },
+    {
+      "id": "33975be2bc5080a2",
+      "file": "33975be2bc5080a2.jpg",
+      "sha256": "1c5c2bf82cabbf5b2ebdaad172d63be5ac7a1f2d24f4c1d82e4da0777f936982",
+      "author": "Angelica",
+      "title": "Lavender, 10 weeks",
+      "original_url": "https://farm3.staticflickr.com/6090/6056190079_0e3ee78946_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/brambleberriesphotography/6056190079",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.12941177,
+            0.033259425,
+            0.75441176,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "id": "6184a6312c1daca2",
+      "file": "6184a6312c1daca2.jpg",
+      "sha256": "7b5fe9e756af1ddb852878fb3669e9457a021c31438b94ac1462d0ca86e772c8",
+      "author": "Rikki&#x27;s  Refuge",
+      "title": "Hanky Panky ???    With Chickens ?????",
+      "original_url": "https://farm3.staticflickr.com/79/227568952_44d7085d95_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/rikkis_refuge/227568952",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.032407407,
+            0.048387095,
+            1.0,
+            0.96505374
+          ]
+        }
+      ]
+    },
+    {
+      "id": "9e7a00feb9582e8f",
+      "file": "9e7a00feb9582e8f.jpg",
+      "sha256": "11873728808e4f3471503b076f653da98d598a8929efd8c3f1d5c661370fe9f8",
+      "author": "Wesley Santos",
+      "title": "O meu gato (ou gata, se preferir)...",
+      "original_url": "https://c8.staticflickr.com/3/2776/4040697949_7954762460_o.jpg",
+      "original_landing_url": "https://www.flickr.com/photos/thedeiwz/4040697949/",
+      "license": "https://creativecommons.org/licenses/by/2.0/",
+      "original_page_license_verified": true,
+      "ground_truth": [
+        {
+          "label": "cat",
+          "box_normalized": [
+            0.0375,
+            0.12083333,
+            0.946875,
+            0.8520833
+          ]
+        }
+      ]
+    }
+  ]
+}

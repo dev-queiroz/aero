@@ -100,6 +100,7 @@ class AdvancedSimulator:
         self.queue = []
         self.last_command = SimCommand((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
         self.collision = False
+        self.emergency_latched = False
 
     @staticmethod
     def _clamp_vector(vector, magnitude):
@@ -125,7 +126,7 @@ class AdvancedSimulator:
         dropped = self.rng.random() < cfg.packet_loss
         failed = (cfg.communication_failure_after_s is not None and
                   self.time_s >= cfg.communication_failure_after_s)
-        if failed:
+        if failed or self.emergency_latched:
             self.queue.clear()
             self.last_command = SimCommand((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
         elif not dropped:
@@ -180,6 +181,10 @@ class AdvancedSimulator:
         substeps = 0
         previous_yaw = self.rpy[2]
         while sample_index < len(samples) and substeps < max_steps:
+            if self.emergency_latched:
+                state = history[-1] if history else self.step(SimCommand((0, 0, 0), (0, 0, 0)))
+                return SimulationRun(False, state.collision, state.communication_failed,
+                                     state.position, state.confidence, tuple(history))
             if cancel_event is not None and cancel_event.is_set():
                 state = history[-1]
                 return SimulationRun(False, state.collision, state.communication_failed,

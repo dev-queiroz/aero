@@ -8,6 +8,7 @@ from pathlib import Path
 import cv2
 
 from aero_mission import CinematicPlanner
+from aero_flight_intelligence import FlightIntelligence
 from aero_simulation import AdvancedSimulator, SimCommand, SimConfig
 from aero_transport import LoopbackTransport, PhysicalTransport
 
@@ -120,6 +121,7 @@ class ControlRuntime:
     def __init__(self, config=SimConfig(), data_dir=None):
         root = Path(data_dir) if data_dir else Path(__file__).parent / "resultados" / "control-center"
         self.simulator = AdvancedSimulator(config)
+        self.intelligence = FlightIntelligence(self.simulator)
         self.planner = CinematicPlanner(max_speed_m_s=3.0)
         self.transport = LoopbackTransport()
         self.physical_transport = PhysicalTransport()
@@ -143,6 +145,8 @@ class ControlRuntime:
 
     def execute(self, mission, progress=None):
         SafetyBoundary.validate_mode(self.mode)
+        if self.simulator.emergency_latched:
+            raise RuntimeError("simulated emergency stop is latched")
         SafetyBoundary.validate_mission(mission)
         self.events.emit("mission_started", {"mode": mission.mode})
         result = self.simulator.execute(mission.samples, progress=progress,
@@ -154,7 +158,47 @@ class ControlRuntime:
         return result
 
     def begin_mission(self):
+        if self.simulator.emergency_latched:
+            raise RuntimeError("simulated emergency stop is latched")
         self.cancel_event.clear()
+
+    def configure_simulation(self, config):
+        if not isinstance(config, SimConfig):
+            raise ValueError("simulation configuration is required")
+        self.cancel_event.set()
+        self.simulator = AdvancedSimulator(config)
+        self.intelligence = FlightIntelligence(self.simulator)
+        self.last_state = None
+        self.manual_target = [0.0, 0.0, 1.0]
+        self.cancel_event.clear()
+        self.events.emit("simulation_configured", {"seed": config.seed})
+
+    def run_assisted(self, action, duration_s=6.0, visual_dropout=None, progress=None):
+        if self.simulator.emergency_latched:
+            raise RuntimeError("simulated emergency stop is latched")
+        self.events.emit("assisted_started", {"action": action})
+        if action == "hold":
+            target = tuple(self.simulator.position)
+            result = self.intelligence.hold(target, duration_s, visual_dropout,
+                                            progress=progress, cancel_event=self.cancel_event)
+        elif action == "return_home":
+            result = self.intelligence.return_home(duration_s, progress=progress,
+                                                   cancel_event=self.cancel_event)
+        elif action == "land":
+            result = self.intelligence.land(duration_s, progress=progress,
+                                            cancel_event=self.cancel_event)
+        else:
+            raise ValueError("unknown simulated assisted action")
+        self.last_state = result.telemetry[-1] if result.telemetry else self.last_state
+        self.events.emit("assisted_finished", {"action": action, "completed": result.completed,
+                                               "reason": result.reason})
+        return result
+
+    def emergency_stop(self):
+        self.cancel_event.set()
+        result = self.intelligence.emergency_stop()
+        self.events.emit("emergency_stop", {"mode": "SIMULATION"})
+        return result
 
     def cancel(self):
         self.cancel_event.set()
@@ -169,6 +213,9 @@ class ControlRuntime:
     def tick(self):
         if self.mode != "SIMULATION":
             raise RuntimeError("only simulated ticks are available")
+        if self.simulator.emergency_latched:
+            self.last_state = self.simulator.step(SimCommand((0, 0, 0), (0, 0, 0)))
+            return self.last_state
         error = [self.manual_target[i] - self.simulator.position[i] for i in range(3)]
         cfg = self.simulator.config
         force = tuple(cfg.mass_kg * (2.5 * error[i] - 2.1 * self.simulator.velocity[i])

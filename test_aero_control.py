@@ -6,6 +6,7 @@ import numpy as np
 
 from aero_control import ControlRuntime, MissionRepository, SyntheticVideoRecorder
 from aero_perception import PerceptionPipeline
+from aero_simulation import SimConfig
 
 
 class TestDetector:
@@ -28,6 +29,22 @@ class ControlCoreTests(unittest.TestCase):
         runtime = ControlRuntime()
         with self.assertRaisesRegex(RuntimeError, "disabled"):
             runtime.set_mode("PHYSICAL")
+
+    def test_simulation_config_and_emergency_latch_are_explicit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = ControlRuntime(data_dir=folder)
+            runtime.configure_simulation(SimConfig(gust_amplitude=.2, seed=9))
+            self.assertEqual(runtime.simulator.config.gust_amplitude, .2)
+            hold = runtime.run_assisted("hold", duration_s=1,
+                                        visual_dropout=(.2, .6))
+            self.assertTrue(hold.completed)
+            self.assertGreater(hold.invalid_visual_steps, 0)
+            stopped = runtime.emergency_stop()
+            self.assertEqual(stopped.source, "SIMULATED")
+            with self.assertRaisesRegex(RuntimeError, "emergency"):
+                runtime.begin_mission()
+            state = runtime.tick()
+            self.assertEqual(state.applied_force_norm, 0)
 
     def test_perception_tracks_and_selects_only_offline_source(self):
         pipeline = PerceptionPipeline(detector=TestDetector())

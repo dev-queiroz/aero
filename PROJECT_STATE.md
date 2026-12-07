@@ -1,9 +1,25 @@
 # Estado do projeto AERO
 
 Atualizado: 2026-12-07
-Base desta fase: commit `f38ec8e` (trabalho local derivado diretamente dele).
+Base da Fase 03: commit `c585529` em `main`. A seção da Fase 02 abaixo preserva o histórico anterior.
 
-## Repositório e histórico
+## Fase 03 — estado e evidências desta bancada
+
+- O proprietário informou que **as oito verificações manuais da Fase 02 passaram** na bancada Linux. Esta aprovação foi comunicada pelo usuário; os registros individuais não foram fornecidos e não são apresentados como verificações repetidas nesta fase.
+- `aero_control_center.py`: abas ambiente 3D e cinco gráficos, rotação/inclinação/zoom por mouse, trilha real simulada distinta da rota planejada, edição/exclusão/reordenação de waypoints, painéis de parâmetros de simulação e de assistência, comandos de emergência, retorno, pouso e manutenção de posição **exclusivamente simulados**. A legenda e o indicador de modo mantêm a origem sintética explícita.
+- `aero_scene.py`: projeção/inversão de coordenadas locais e validação do editor de waypoints. Editar a rota invalida o plano anterior para impedir execução de uma versão desatualizada.
+- `aero_flight_intelligence.py`: PID adaptativo experimental com ganho reduzido sob baixa confiança, correção saturada e integral limitada; manutenção de posição com rajada e perda visual, retorno à origem, pouso e trava de emergência. `aero_control.py` expõe apenas o simulador; nenhuma conexão física é aberta. A emergência descarta a fila de comandos e zera a força comandada, mas não simula um pouso seguro; a gravidade pode causar queda após a parada. O painel só destrava quando uma nova simulação é configurada.
+- A perda visual no controlador é um intervalo **injetado**. Durante esse intervalo, a propagação usa a velocidade ideal do simulador como aproximação inercial; não é desempenho de VO, IMU real ou segurança de voo. A confiança é heurística e não calibrada.
+- `aero_media.py`: inferência YOLOX em thread com fila de último quadro e descarte de quadros obsoletos; codificação MP4 em outra thread com fila limitada e contagem de quadros descartados; resolução/FPS configuráveis e manifesto `.telemetry.json` com um registro por quadro codificado; reprodução local com pausa, busca e sincronização pelos timestamps. O preview da UI segue 320×180, enquanto a gravação sintética usa renderização direta na resolução escolhida (padrão 640×360, 24 FPS). O FPS do arquivo é nominal; os timestamps laterais preservam o tempo observado e podem revelar jitter. Vídeos sem manifesto são rotulados sem telemetria; nenhum dispositivo ou URL é aberto.
+- `aero_stress.py`: **300 missões** com semente `20261207`, modos variados, rajadas, ruído, deriva, perda de pacotes, latência, falhas injetadas e obstáculos: **265 completas, 13 colisões, 22 falhas de comunicação e 0 outras incompletas**. As 35 falhas são condições injetadas/obstáculos, registradas por categoria; não representam ensaio físico. Relatório local ignorado em `resultados/control-center/phase3-stress.json`. Comando: `./.aero-venv/bin/python aero_stress.py --count 300 --seed 20261207`.
+- O TUM Freiburg1 XYZ com ground truth oficial foi avaliado em `VO_EVALUATION.md`: stride 10, **71/80 pares VO válidos**, erro angular de rotação mediano/P90 **1,497°/6,705°**, erro de direção mediano/P90 **12,257°/113,363°** em 70 pares. Stride 5: 121/160 válidos, rotação 1,289°/3,198°, direção 16,273°/113,663° em 118 pares. A cauda grande impede uso sem verificação adicional. Sem escala métrica, ATE ou posição absoluta. Dados e relatórios ficam em `resultados/datasets/tum-freiburg1-xyz/` ignorado.
+- Open Images V7, 20 imagens/25 caixas de person, car, dog, cat, licenças verificadas conforme `DETECTION_EVALUATION.md`: **TP 17, FP 24, FN 8, precisão micro 0,415, recall micro 0,680**, inferência CPU **3,50 FPS**, latência mediana **283,9 ms**, p95 **298,2 ms**. É uma amostra pequena escolhida, não estimativa geral nem avaliação de vídeo aéreo. Imagens e relatório local ignorados.
+- `DISPLAY=:1 ./.aero-venv/bin/python -m unittest discover -q`: **59 testes passaram**, incluindo integração Tk, transporte, controles, mídia, VO, detector, segurança e testes anteriores. O cenário GUI automatizado abriu, planejou e executou missão local, editou waypoints, gravou/reproduziu vídeo e acionou a trava simulada.
+- Screenshots X11 reais: `resultados/control-center/phase3-control-center.png` e `phase3-graphs.png`, ambos 1540×970, ignorados pelo Git. Uma sessão de UI de ~8 s com detector local, missão waypoint e gráficos mediu **CPU média do processo 59,0% de um núcleo** e **RSS máximo mostrado 242 MB**; esses valores são desta bancada e variam com carga/modelo. A UI envia no máximo um quadro a cada 0,5 s ao worker; inferência não ocupa o thread Tk. A medição não é benchmark de fluidez ou de hardware embarcado.
+- A configuração de gravação **1280×720 a 30 FPS** produziu MP4 local decodificável com **17 quadros**, manifesto de telemetria e **0 descartes** durante um ensaio curto de UI. O arquivo e o manifesto ficam em `resultados/control-center/`, ignorados. Isso confirma codec/configuração nesta bancada; não comprova sustentação de 30 FPS em sessões longas ou no Windows.
+- Não houve voo, atuação de motor, conexão ao drone, alteração de rede, compra ou execução de scripts Windows nesta fase. O protocolo passivo de câmera foi refinado em `PLANO_TESTE_CAMPO.md`.
+
+## Histórico da Fase 02
 
 - Branch `main`; o checkout começou limpo e sincronizado com `origin/main` em `f38ec8e`.
 - O histórico disponível até a base tem um commit principal e sem tags. A documentação e os testes existentes foram lidos antes de alterar o projeto.
@@ -21,7 +37,7 @@ Base desta fase: commit `f38ec8e` (trabalho local derivado diretamente dele).
 
 ## Fase 02 implementada
 
-- `aero_control_center.py`: cockpit Tkinter multiplataforma com ambiente 3D isométrico, drone, obstáculo e rota, câmeras sintéticas frontal/inferior ou vídeo gravado, telemetria identificada como sintética, confiança, link simulado, bateria, controle manual simulado, gravação, edição e execução de waypoints, oito modos cinematográficos, histórico, eventos e métricas de processo. Não oferece operação física.
+- `aero_control_center.py`: cockpit Tkinter multiplataforma com ambiente 3D isométrico, drone, obstáculo e rota, câmeras sintéticas frontal/inferior ou vídeo gravado, telemetria identificada como sintética, confiança, link simulado, bateria, controle manual simulado, gravação, inserção e execução de waypoints, oito modos cinematográficos, histórico, eventos e métricas de processo. A edição/reordenação completa foi adicionada na Fase 03. Não oferece operação física.
 - `aero_simulation.py`: estado 6DoF (XYZ/velocidade + roll/pitch/yaw e taxas angulares), inércia diagonal, arrasto linear, vento constante/gusts, ruído gaussiano, deriva randômica, atraso e perda de pacotes, falha de comunicação com corte de comandos, obstáculo e consumo estimado de bateria.
 - `aero_mission.py`: hover, waypoint, orbit, reveal, dronie, follow, flyover, panorama; amostragem suave, limite de velocidade e exportação JSON.
 - `aero_visual_odometry.py`: calibração/undistortion, fluxo óptico, ORB, correspondência, Essential matrix/RANSAC e recoverPose. Recusa fontes live, rejeita baixa confiança e não afirma escala métrica ou localização absoluta.
@@ -49,10 +65,10 @@ O translacional usa força como entrada no referencial do corpo transformada par
 
 ## Pendências priorizadas por dependência técnica
 
-1. Revisar usabilidade da UI sob resolução menor, scroll/escala e documentação de instalação multiplataforma.
-2. Capturar sequência visual rotulada e associar timestamps/ground truth para avaliação quantitativa da odometria; escala requer referência externa.
-3. Medir detector em conjunto de teste com direitos verificados e anotações apropriadas; avaliação atual não fornece precisão/recall.
-4. Executar scripts de diagnóstico/restauração no Windows em cópia de teste com snapshots; confirmar a conectividade antes/depois sem alterar permanentemente DNS/DHCP/gateway/métricas.
-5. Executar `PLANO_TESTE_CAMPO.md` para câmera e rede passivas, com hélices removidas em bancada energizada. Não implementar ou habilitar motor físico nesta etapa.
+1. Avaliar VO em outras sequências com ground truth e calibração adequada; diagnosticar erros de direção acima de 90° e calibrar limiares de rejeição. Escala exige referência externa.
+2. Ampliar avaliação do detector com amostra estratificada maior e cenas de perspectiva aérea com direitos verificados; medir rastreamento temporal por identidade, além de caixas isoladas.
+3. Melhorar usabilidade em telas menores e validar instalação/codec MP4V no Windows real. Executar testes passivos de câmera e ferramentas de rede somente quando o equipamento estiver disponível, conforme protocolo; conservar snapshots antes/depois.
+4. Medir jitter de gravação/replay em sessões longas e sob resoluções/FPS altos; a codificação já ocorre em thread separada, mas a renderização sintética e a cópia do quadro ainda usam a thread Tk e podem reduzir fluidez. Avaliar política de descarte da fila para as missões longas.
+5. Validar o controle de posição contra dinâmica mais realista e estimativas visuais reais antes de qualquer discussão de controle físico. A implementação presente continua restrita ao simulador.
 
 A fila depende de evidências e acessos, sem datas artificiais. Cada resultado futuro deve ser registrado com procedimento e arquivo de evidência.

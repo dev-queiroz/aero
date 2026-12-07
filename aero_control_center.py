@@ -6,6 +6,8 @@ import queue
 import threading
 import time
 import tkinter as tk
+from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -13,10 +15,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
-from aero_control import ControlRuntime, SyntheticVideoRecorder
+from aero_control import ControlRuntime
+from aero_media import AsyncMediaRecorder, AsyncPerception, LocalPlayback
 from aero_mission import MODES
-from aero_perception import PerceptionPipeline
-from aero_simulation import Obstacle, SimConfig
+from aero_scene import SceneView, WaypointEditor
+from aero_simulation import Obstacle, SimConfig, SimState
 from aero_visual_odometry import CameraCalibration, VisualOdometry
 
 try:
@@ -43,8 +46,11 @@ class AeroControlCenter:
                            drift_m_s=0.002, communication_latency_s=0.04,
                            packet_loss=0.005, obstacles=(Obstacle((7, 5, 1.5), 0.8),), seed=41)
         self.runtime = ControlRuntime(config)
-        self.recorder = SyntheticVideoRecorder(fps=12)
-        self.perception = PerceptionPipeline()
+        self.recorder = AsyncMediaRecorder(fps=24, resolution=(640, 360))
+        self.recording_started_wall = None
+        self.perception = AsyncPerception()
+        self.latest_perception = None
+        self.selected_track_id = None
         calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 90], [0, 0, 1]]),
                                         np.zeros((5, 1)), (320, 180))
         self.odometry = VisualOdometry(calibration)
@@ -54,11 +60,25 @@ class AeroControlCenter:
         self.mission = None
         self.mission_active = False
         self.mission_messages = queue.Queue(maxsize=2)
-        self.route_points = []
+        self.waypoint_editor = WaypointEditor()
+        self.route_points = self.waypoint_editor.points
+        self.scene_view = SceneView()
+        self.scene_drag = None
+        self.trajectory = deque(maxlen=2000)
+        self.metric_history = deque(maxlen=1200)
+        self.graph_last_draw = 0.0
         self.scene_photo = None
         self.camera_photos = []
         self.recorded_video = None
         self.recorded_frame = None
+        self.playback_next = None
+        self.playback_telemetry = None
+        self.display_state = None
+        self.playback_start_wall = None
+        self.playback_start_timestamp = 0.0
+        self.playback_paused = False
+        self.playback_pause_wall = None
+        self.playback_seek_internal = False
         self.last_perception_time = 0.0
         self.cpu_previous = (time.process_time(), time.monotonic())
         self._setup_style()
@@ -81,6 +101,8 @@ class AeroControlCenter:
                         padding=(9, 4), font=("DejaVu Sans", 9, "bold"))
         style.map("TButton", background=[("active", "#25384b")])
         style.configure("Accent.TButton", background="#155467", foreground="#f1fdff")
+        style.configure("Danger.TButton", background="#702c37", foreground="#fff4f5")
+        style.map("Danger.TButton", background=[("active", "#9d3747")])
         style.configure("TEntry", fieldbackground="#0c1420", foreground=INK, insertcolor=INK,
                         padding=4, bordercolor="#2a3d50")
         style.configure("TCombobox", fieldbackground="#0c1420", foreground=INK, padding=5)
@@ -89,6 +111,10 @@ class AeroControlCenter:
         style.configure("Treeview", background="#0d1621", fieldbackground="#0d1621",
                         foreground=INK, rowheight=19, borderwidth=0)
         style.configure("Treeview.Heading", background=PANEL2, foreground=CYAN, relief="flat")
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure("TNotebook.Tab", background=PANEL2, foreground=MUTED,
+                        padding=(14, 5), font=("DejaVu Sans", 9, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", PANEL)], foreground=[("selected", CYAN)])
 
     def _panel(self, parent, title=None):
         frame = ttk.Frame(parent, style="Panel.TFrame", padding=8)
@@ -108,6 +134,10 @@ class AeroControlCenter:
         self.sys_label = tk.Label(header, text="CPU -- · RAM --", bg=BG, fg=MUTED,
                                   font=("DejaVu Sans", 9))
         self.sys_label.pack(side="right", padx=14)
+        ttk.Button(header, text="EMERGÊNCIA SIM", style="Danger.TButton",
+                   command=self.emergency_stop).pack(side="right", padx=4)
+        ttk.Button(header, text="ASSISTÊNCIA", command=self.open_assisted_panel).pack(side="right", padx=4)
+        ttk.Button(header, text="CONFIGURAR SIM", command=self.open_simulation_settings).pack(side="right", padx=4)
 
         body = ttk.Frame(self.root, padding=(14, 4, 14, 12))
         body.pack(fill="both", expand=True)
@@ -117,14 +147,40 @@ class AeroControlCenter:
         body.rowconfigure(0, weight=6)
         body.rowconfigure(1, weight=3)
 
-        scene_panel = self._panel(body, "Ambiente 3D · coordenadas locais XYZ")
-        scene_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 9), pady=(0, 9))
+        scene_tabs = ttk.Notebook(body)
+        scene_tabs.grid(row=0, column=0, sticky="nsew", padx=(0, 9), pady=(0, 9))
+        scene_panel = self._panel(scene_tabs, "Ambiente 3D · coordenadas locais XYZ")
+        scene_tabs.add(scene_panel, text="AMBIENTE 3D")
         self.scene = tk.Canvas(scene_panel, bg="#0a111b", highlightthickness=0, height=430)
         self.scene.pack(fill="both", expand=True)
         self.scene.bind("<Button-1>", self._scene_add_waypoint)
-        scene_footer = tk.Label(scene_panel, text="Clique no piso para inserir waypoint · ambiente virtual / escala em m",
+        self.scene.bind("<MouseWheel>", self._scene_zoom)
+        self.scene.bind("<Button-4>", lambda event: self._scene_zoom(event, factor=1.12))
+        self.scene.bind("<Button-5>", lambda event: self._scene_zoom(event, factor=1 / 1.12))
+        self.scene.bind("<ButtonPress-3>", self._scene_drag_start)
+        self.scene.bind("<B3-Motion>", self._scene_rotate)
+        scene_footer = tk.Label(scene_panel, text="Clique: waypoint · rolagem: zoom · arraste direito: rotação/inclinação · XYZ local simulado",
                                 bg=PANEL, fg=MUTED, font=("DejaVu Sans", 8))
         scene_footer.pack(anchor="w", pady=(7, 0))
+        graph_panel = self._panel(scene_tabs, "Séries temporais · telemetria simulada / replay")
+        scene_tabs.add(graph_panel, text="GRÁFICOS")
+        graph_grid = ttk.Frame(graph_panel, style="Panel.TFrame")
+        graph_grid.pack(fill="both", expand=True)
+        self.graph_canvases = {}
+        for index, (key, label, color) in enumerate((("altitude", "ALTITUDE · m", CYAN),
+                                                      ("speed", "VELOCIDADE · m/s", GREEN),
+                                                      ("battery", "BATERIA · %", AMBER),
+                                                      ("error", "ERRO ESPACIAL · m", RED),
+                                                      ("vision", "CONFIANÇA VISUAL · %", "#9d8cf3"))):
+            graph = tk.Canvas(graph_grid, bg="#0a111b", height=130, highlightthickness=0)
+            graph.grid(row=index // 2, column=index % 2, sticky="nsew", padx=3, pady=3)
+            self.graph_canvases[key] = (graph, label, color)
+        graph_grid.columnconfigure(0, weight=1)
+        graph_grid.columnconfigure(1, weight=1)
+        for row in range(3):
+            graph_grid.rowconfigure(row, weight=1)
+        self.scene_tabs = scene_tabs
+        self.scene_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.root.after_idle(self._draw_graphs))
 
         right = ttk.Frame(body, style="TFrame")
         right.grid(row=0, column=1, rowspan=2, sticky="nsew")
@@ -134,6 +190,7 @@ class AeroControlCenter:
         right.rowconfigure(2, weight=2)
 
         telemetry = self._panel(right, "Telemetria sintética")
+        self.telemetry_heading = telemetry.winfo_children()[0]
         telemetry.grid(row=0, column=0, sticky="nsew", pady=(0, 9))
         self.values = {}
         metric_grid = ttk.Frame(telemetry, style="Panel.TFrame")
@@ -207,6 +264,12 @@ class AeroControlCenter:
             self.route_tree.heading(key, text=key.upper())
             self.route_tree.column(key, width=70, anchor="center")
         self.route_tree.pack(fill="x", pady=(0, 6))
+        self.route_tree.bind("<<TreeviewSelect>>", self._load_selected_waypoint)
+        editor = ttk.Frame(planner, style="Panel.TFrame")
+        editor.pack(fill="x", pady=(0, 5))
+        for title, action in (("EDITAR", self.edit_waypoint), ("EXCLUIR", self.delete_waypoint),
+                              ("↑", lambda: self.move_waypoint(-1)), ("↓", lambda: self.move_waypoint(1))):
+            ttk.Button(editor, text=title, command=action).pack(side="left", expand=True, fill="x", padx=2)
         buttons = ttk.Frame(planner, style="Panel.TFrame")
         buttons.pack(fill="x")
         ttk.Button(buttons, text="PLANEJAR", command=self.plan_mission).pack(side="left", expand=True, fill="x", padx=(0, 4))
@@ -249,6 +312,14 @@ class AeroControlCenter:
             canvas = tk.Canvas(frame, bg="#0a111b", height=156, highlightthickness=0)
             canvas.pack(fill="both", expand=True)
             self.camera_canvases.append(canvas)
+        playback_controls = ttk.Frame(media_panel, style="Panel.TFrame")
+        playback_controls.pack(fill="x")
+        self.playback_button = ttk.Button(playback_controls, text="PAUSAR REPLAY", command=self.toggle_playback)
+        self.playback_button.pack(side="left", padx=(0, 5))
+        self.playback_slider = ttk.Scale(playback_controls, from_=0, to=1, command=self.seek_playback)
+        self.playback_slider.pack(side="left", fill="x", expand=True)
+        self.playback_label = ttk.Label(playback_controls, text="SEM REPLAY", style="Muted.TLabel")
+        self.playback_label.pack(side="left", padx=(6, 0))
 
         footer = ttk.Frame(self.root, style="TFrame", padding=(14, 0, 14, 10))
         footer.configure(height=90)
@@ -282,25 +353,87 @@ class AeroControlCenter:
     def add_waypoint(self):
         try:
             point = tuple(float(field.get()) for field in self.node_entries)
-            if not all(math.isfinite(value) for value in point) or not 0.3 <= point[2] <= 30:
-                raise ValueError("Altitude precisa estar entre 0,3 e 30 m")
-            self.route_points.append(point)
-            self.route_tree.insert("", "end", values=tuple(f"{value:.1f}" for value in point))
+            index = self.waypoint_editor.add(point)
+            self.mission = None
+            self._refresh_route_tree(index)
             self._log(f"Waypoint local adicionado: {point}")
             self._draw_scene()
         except ValueError as exc:
             messagebox.showerror("Waypoint inválido", str(exc))
 
     def _scene_add_waypoint(self, event):
-        width, height = max(1, self.scene.winfo_width()), max(1, self.scene.winfo_height())
-        x = (event.x - width / 2) / 22
-        y = (height * 0.68 - event.y) / 18
-        x, y = max(-20, min(20, x)), max(-20, min(20, y))
-        self.route_points.append((x, y, float(self.altitude.get() or 1)))
-        self.mode_var.set("waypoint")
-        self.route_tree.insert("", "end", values=(f"{x:.1f}", f"{y:.1f}", self.altitude.get()))
-        self._log(f"Waypoint visual XY inserido: {x:.1f}, {y:.1f}")
+        try:
+            width, height = max(320, self.scene.winfo_width()), max(240, self.scene.winfo_height())
+            scale = min(width / 31, height / 16)
+            altitude = float(self.altitude.get())
+            x, y = self.scene_view.unproject_ground((event.x, event.y),
+                                                     (width * .5, height * .72), altitude, scale)
+            index = self.waypoint_editor.add((x, y, altitude))
+            self.mission = None
+            self.mode_var.set("waypoint")
+            self._refresh_route_tree(index)
+            self._log(f"Waypoint visual XYZ inserido: {x:.1f}, {y:.1f}, {altitude:.1f}")
+            self._draw_scene()
+        except ValueError as exc:
+            messagebox.showerror("Waypoint inválido", str(exc))
+
+    def _refresh_route_tree(self, selected=None):
+        for item in self.route_tree.get_children():
+            self.route_tree.delete(item)
+        for index, point in enumerate(self.route_points):
+            self.route_tree.insert("", "end", iid=str(index),
+                                   values=tuple(f"{value:.2f}" for value in point))
+        if selected is not None and 0 <= selected < len(self.route_points):
+            self.route_tree.selection_set(str(selected))
+            self.route_tree.see(str(selected))
+
+    def _selected_waypoint_index(self):
+        selection = self.route_tree.selection()
+        return int(selection[0]) if selection else None
+
+    def _load_selected_waypoint(self, event=None):
+        index = self._selected_waypoint_index()
+        if index is None:
+            return
+        for field, value in zip(self.node_entries, self.route_points[index]):
+            field.delete(0, "end")
+            field.insert(0, f"{value:.2f}")
+
+    def edit_waypoint(self):
+        index = self._selected_waypoint_index()
+        if index is None:
+            return
+        try:
+            self.waypoint_editor.replace(index, tuple(float(field.get()) for field in self.node_entries))
+            self.mission = None
+            self._refresh_route_tree(index)
+            self._draw_scene()
+            self._log(f"Waypoint {index + 1} alterado; plano anterior invalidado")
+        except ValueError as exc:
+            messagebox.showerror("Waypoint inválido", str(exc))
+
+    def delete_waypoint(self):
+        index = self._selected_waypoint_index()
+        if index is None:
+            return
+        self.waypoint_editor.delete(index)
+        self.mission = None
+        self._refresh_route_tree(min(index, len(self.route_points) - 1))
         self._draw_scene()
+        self._log(f"Waypoint {index + 1} excluído; plano anterior invalidado")
+
+    def move_waypoint(self, offset):
+        index = self._selected_waypoint_index()
+        if index is None:
+            return
+        try:
+            selected = self.waypoint_editor.move(index, offset)
+        except IndexError:
+            return
+        self.mission = None
+        self._refresh_route_tree(selected)
+        self._draw_scene()
+        self._log("Ordem dos waypoints alterada; plano anterior invalidado")
 
     def plan_mission(self):
         try:
@@ -324,8 +457,12 @@ class AeroControlCenter:
             return
         if self.mission_active:
             return
+        try:
+            self.runtime.begin_mission()
+        except RuntimeError as exc:
+            messagebox.showerror("Execução indisponível", str(exc))
+            return
         self.mission_active = True
-        self.runtime.begin_mission()
         self.execute_button.configure(state="disabled")
         self._log(f"Executando {self.mission.mode} em simulação local · atualização de estado ativa")
 
@@ -367,62 +504,275 @@ class AeroControlCenter:
             self.mission = None
             self._log("Plano ativo removido do Control Center")
 
+    def emergency_stop(self):
+        self.runtime.emergency_stop()
+        self.execute_button.configure(state="disabled")
+        self.mode_badge.configure(text="●  EMERGÊNCIA SIMULADA · TRAVA ATIVA", bg="#53252e", fg=RED)
+        self._log("Emergência simulada: comandos zerados e travados; reconfigure a simulação para reiniciar")
+
+    def _start_assisted(self, action, duration, dropout=None):
+        if self.mission_active:
+            self._log("Aguarde a missão simulada em execução")
+            return
+        try:
+            self.runtime.begin_mission()
+        except RuntimeError as exc:
+            messagebox.showerror("Assistência indisponível", str(exc))
+            return
+        self.mission_active = True
+        self.execute_button.configure(state="disabled")
+        self._log(f"Assistência simulada: {action} · {duration:.1f}s")
+
+        def report(state):
+            try:
+                self.mission_messages.put_nowait(("state", state))
+            except queue.Full:
+                try:
+                    self.mission_messages.get_nowait()
+                except queue.Empty:
+                    pass
+                self.mission_messages.put_nowait(("state", state))
+
+        def run():
+            try:
+                result = self.runtime.run_assisted(action, duration, dropout, report)
+                self.mission_messages.put(("assist_done", result))
+            except Exception as exc:
+                self.mission_messages.put(("error", str(exc)))
+        threading.Thread(target=run, name="aero-assisted-sim", daemon=True).start()
+
+    def open_assisted_panel(self):
+        window = tk.Toplevel(self.root, bg=PANEL)
+        window.title("Assistência de voo · somente simulação")
+        window.geometry("385x240")
+        ttk.Label(window, text="CONTROLE EXPERIMENTAL · SIMULADO", style="Section.TLabel").pack(pady=10)
+        duration = ttk.Entry(window)
+        duration.insert(0, "8")
+        duration.pack(fill="x", padx=15)
+        ttk.Label(window, text="Duração máxima em segundos", style="Muted.TLabel").pack(anchor="w", padx=15)
+        dropout = ttk.Entry(window)
+        dropout.insert(0, "2,5")
+        dropout.pack(fill="x", padx=15, pady=(7, 0))
+        ttk.Label(window, text="Perda visual no hold: início,fim em segundos", style="Muted.TLabel").pack(anchor="w", padx=15)
+
+        def launch(action):
+            try:
+                seconds = float(duration.get())
+                interval = tuple(float(value.strip()) for value in dropout.get().split(",")) if action == "hold" else None
+                if not math.isfinite(seconds) or seconds <= 0 or (interval is not None and len(interval) != 2):
+                    raise ValueError("Duração ou intervalo inválido")
+                self._start_assisted(action, seconds, interval)
+                window.destroy()
+            except ValueError as exc:
+                messagebox.showerror("Assistência inválida", str(exc))
+        actions = ttk.Frame(window, style="Panel.TFrame")
+        actions.pack(fill="x", padx=12, pady=12)
+        for title, action in (("MANTER POSIÇÃO", "hold"), ("RETORNAR", "return_home"), ("POUSAR", "land")):
+            ttk.Button(actions, text=title, command=lambda a=action: launch(a)).pack(fill="x", pady=2)
+
+    def open_simulation_settings(self):
+        window = tk.Toplevel(self.root, bg=PANEL)
+        window.title("Parâmetros locais do simulador")
+        window.geometry("420x575")
+        cfg = self.runtime.simulator.config
+        specs = (("Vento X (m/s²)", "wind_x", cfg.wind_acceleration[0]),
+                 ("Vento Y (m/s²)", "wind_y", cfg.wind_acceleration[1]),
+                 ("Rajadas (m/s)", "gust_amplitude", cfg.gust_amplitude),
+                 ("Ruído de sensores (m)", "sensor_noise_std", cfg.sensor_noise_std),
+                 ("Deriva (m/s)", "drift_m_s", cfg.drift_m_s),
+                 ("Latência (s)", "communication_latency_s", cfg.communication_latency_s),
+                 ("Perda de pacotes (0–1)", "packet_loss", cfg.packet_loss),
+                 ("Falha de link em (s; vazio desliga)", "failure", cfg.communication_failure_after_s or ""),
+                 ("Obstáculos x,y,z,raio; ...", "obstacles", "; ".join(
+                     ",".join(str(v) for v in (*ob.center, ob.radius)) for ob in cfg.obstacles)),
+                 ("Semente", "seed", cfg.seed), ("Gravação FPS", "fps", self.recorder.fps),
+                 ("Gravação largura×altura", "resolution", f"{self.recorder.resolution[0]}x{self.recorder.resolution[1]}"))
+        entries = {}
+        for label, key, initial in specs:
+            row = ttk.Frame(window, style="Panel.TFrame")
+            row.pack(fill="x", padx=12, pady=3)
+            ttk.Label(row, text=label, style="Muted.TLabel", width=29).pack(side="left")
+            field = ttk.Entry(row)
+            field.insert(0, str(initial))
+            field.pack(side="left", fill="x", expand=True)
+            entries[key] = field
+
+        def apply():
+            try:
+                if self.mission_active or self.recorder.active:
+                    raise ValueError("Pare missão e gravação antes de reconfigurar")
+                value = {key: entry.get().strip() for key, entry in entries.items()}
+                obstacles = []
+                for item in value["obstacles"].split(";"):
+                    if item.strip():
+                        x, y, z, radius = (float(part.strip()) for part in item.split(","))
+                        obstacles.append(Obstacle((x, y, z), radius))
+                width, height = (int(part) for part in value["resolution"].lower().replace("×", "x").split("x"))
+                new_recorder = AsyncMediaRecorder(float(value["fps"]), (width, height))
+                new_cfg = replace(cfg, wind_acceleration=(float(value["wind_x"]), float(value["wind_y"]), 0.0),
+                                  gust_amplitude=float(value["gust_amplitude"]),
+                                  sensor_noise_std=float(value["sensor_noise_std"]), drift_m_s=float(value["drift_m_s"]),
+                                  communication_latency_s=float(value["communication_latency_s"]),
+                                  packet_loss=float(value["packet_loss"]),
+                                  communication_failure_after_s=float(value["failure"]) if value["failure"] else None,
+                                  obstacles=tuple(obstacles), seed=int(value["seed"]))
+                self.runtime.configure_simulation(new_cfg)
+                self.recorder = new_recorder
+                self.mission = None
+                self.trajectory.clear()
+                self.metric_history.clear()
+                self.mode_badge.configure(text="●  SIMULAÇÃO LOCAL · MOTORES BLOQUEADOS", bg="#12352e", fg=GREEN)
+                self.execute_button.configure(state="normal")
+                self._log("Simulador reiniciado com parâmetros locais; plano anterior invalidado")
+                window.destroy()
+            except (ValueError, TypeError) as exc:
+                messagebox.showerror("Configuração inválida", str(exc))
+        ttk.Button(window, text="APLICAR E REINICIAR SIMULAÇÃO", command=apply,
+                   style="Accent.TButton").pack(fill="x", padx=12, pady=12)
+
     def toggle_recording(self):
         if self.recorder.active:
-            path = self.recorder.stop()
-            self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
-            self._log(f"MP4 local fechado: {path} · {self.recorder.frames} quadros")
-        else:
-            image = self._camera_frames()[0]
-            path = Path(__file__).parent / "resultados" / "control-center" / f"sim-{int(time.time())}.mp4"
             try:
-                self.recorder.start(path, image)
+                path = self.recorder.stop()
+            except RuntimeError as exc:
+                self._log(f"Falha da gravação local: {exc}")
+                path = None
+            frames = len(self.recorder.frames)
+            self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
+            if path:
+                self._log(f"MP4 e telemetria sincronizada fechados: {path} · {frames} quadros · "
+                          f"{self.recorder.dropped_frames} descartados")
+        else:
+            source_tag = "replay" if self.recorded_video else "sim"
+            path = Path(__file__).parent / "resultados" / "control-center" / f"{source_tag}-{time.time_ns()}.mp4"
+            try:
+                self.recorder.start(path, "RECORDED" if self.recorded_video else "SIMULATED")
+                self.recording_started_wall = time.monotonic()
+                self._record_frame()
                 self.record_button.configure(text="■  PARAR GRAVAÇÃO")
                 self._log(f"Gravação {'registrada' if self.recorded_video else 'sintética'} iniciada")
-            except OSError as exc:
+            except (OSError, RuntimeError, ValueError) as exc:
                 messagebox.showerror("Gravação indisponível", str(exc))
+
+    def _record_frame(self):
+        if not self.recorder.active:
+            return
+        if self.recorded_video and self.recorded_frame is not None:
+            frame = self.recorded_frame
+            telemetry = self.playback_telemetry or {}
+        else:
+            state = self.runtime.last_state
+            position = state.position if state else tuple(self.runtime.simulator.position)
+            frame = self._synthetic_front(position, *self.recorder.resolution)
+            telemetry = state if state else {}
+        timestamp = time.monotonic() - self.recording_started_wall
+        try:
+            self.recorder.write(frame, telemetry, timestamp)
+        except (RuntimeError, ValueError) as exc:
+            self._log(f"Falha da gravação local: {exc}")
+            try:
+                self.recorder.stop()
+            except RuntimeError:
+                pass
+            self.record_button.configure(text="●  INICIAR GRAVAÇÃO")
+            return
+        self.root.after(max(1, round(1000 / self.recorder.fps)), self._record_frame)
 
     def open_recorded_video(self):
         path = filedialog.askopenfilename(title="Abrir arquivo gravado", filetypes=(
             ("Vídeo", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")))
         if not path:
             return
-        capture = cv2.VideoCapture(path)
-        if not capture.isOpened():
-            messagebox.showerror("Vídeo indisponível", "Não foi possível abrir o arquivo local.")
+        try:
+            capture = LocalPlayback(path)
+            first = capture.read()
+            if first is None:
+                raise ValueError("Arquivo sem quadros")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Vídeo indisponível", str(exc))
             return
         if self.recorded_video:
-            self.recorded_video.release()
+            self.recorded_video.close()
         self.recorded_video = capture
-        self.recorded_frame = None
-        self.media_status.configure(text="FONTE: ARQUIVO GRAVADO", fg=AMBER)
+        self._use_playback_sample(first)
+        self.playback_next = capture.read()
+        self.playback_start_wall = time.monotonic()
+        self.playback_start_timestamp = first.timestamp_s
+        self.playback_paused = False
+        self.trajectory.clear()
+        self.metric_history.clear()
+        self.mission = None
+        self.playback_button.configure(text="PAUSAR REPLAY")
+        self.playback_slider.configure(to=max(1, capture.frame_count - 1))
+        self.media_status.configure(text="REPLAY + TELEMETRIA" if first.telemetry else "REPLAY · SEM TELEMETRIA",
+                                    fg=AMBER)
+        self.telemetry_heading.configure(text=("TELEMETRIA GRAVADA · SIMULADA" if capture.source == "SIMULATED"
+                                               else "TELEMETRIA GRAVADA · ARQUIVO" if capture.source == "RECORDED"
+                                               else "TELEMETRIA SINTÉTICA · SEM SINCRONIA"))
         self._log(f"Mídia local aberta para análise offline: {Path(path).name}")
+
+    def _use_playback_sample(self, sample):
+        self.recorded_frame = sample.frame
+        self.playback_telemetry = sample.telemetry
+        self.playback_seek_internal = True
+        self.playback_slider.set(sample.frame_index)
+        self.playback_seek_internal = False
+        self.playback_label.configure(text=f"{sample.timestamp_s:.1f}s · {sample.frame_index + 1}/{self.recorded_video.frame_count if self.recorded_video else 0}")
+
+    def toggle_playback(self):
+        if not self.recorded_video:
+            return
+        self.playback_paused = not self.playback_paused
+        if self.playback_paused:
+            self.playback_pause_wall = time.monotonic()
+            self.playback_button.configure(text="RETOMAR REPLAY")
+        else:
+            self.playback_start_wall += time.monotonic() - self.playback_pause_wall
+            self.playback_button.configure(text="PAUSAR REPLAY")
+
+    def seek_playback(self, value):
+        if self.playback_seek_internal or not self.recorded_video:
+            return
+        index = max(0, min(self.recorded_video.frame_count - 1, round(float(value))))
+        sample = self.recorded_video.seek(index)
+        if sample is None:
+            return
+        self._use_playback_sample(sample)
+        self.playback_next = self.recorded_video.read()
+        self.playback_start_wall = time.monotonic()
+        self.playback_start_timestamp = sample.timestamp_s
+        self.trajectory.clear()
+        self.metric_history.clear()
+
+    def _synthetic_front(self, position, width=320, height=180):
+        front = np.zeros((height, width, 3), dtype=np.uint8)
+        horizon = int(height * (.47 + max(-.13, min(.13, position[2] * .02))))
+        front[:horizon] = (44, 38, 29)
+        front[horizon:] = (29, 43, 35)
+        cv2.line(front, (0, horizon), (width - 1, horizon), (125, 151, 148), max(1, width // 320))
+        for i in range(-8, 9):
+            x = width // 2 + i * width // 10 - int(position[0] * width / 100) % max(1, width // 10)
+            cv2.line(front, (width // 2, horizon), (x, height - 1), (67, 92, 86), max(1, width // 640))
+        optical_x = max(width // 4, min(width * 3 // 4, width // 2 + int(self.framing_offset * width / 8)))
+        cv2.drawMarker(front, (optical_x, horizon), (86, 221, 236), cv2.MARKER_CROSS,
+                       max(12, width // 20), max(1, width // 640))
+        cv2.putText(front, "SINTETICO / CAM FRONTAL", (width // 40, height // 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, max(.4, width / 760), (211, 229, 238),
+                    max(1, width // 640), cv2.LINE_AA)
+        return front
 
     def _camera_frames(self):
         state = self.runtime.last_state
         position = state.position if state else (0, 0, 0.3)
-        front = np.zeros((180, 320, 3), dtype=np.uint8)
-        horizon = 85 + int(max(-25, min(25, position[2] * 4)))
-        front[:horizon] = (44, 38, 29)
-        front[horizon:] = (29, 43, 35)
-        cv2.line(front, (0, horizon), (319, horizon), (125, 151, 148), 1)
-        for i in range(-3, 4):
-            x = 160 + i * 32 - int(position[0] * 3) % 32
-            cv2.line(front, (160, horizon), (x, 179), (67, 92, 86), 1)
-        optical_x = max(90, min(230, 160 + int(self.framing_offset * 40)))
-        cv2.drawMarker(front, (optical_x, horizon), (86, 221, 236), cv2.MARKER_CROSS, 16, 1)
-        cv2.putText(front, "SINTETICO / CAM FRONTAL", (9, 18), cv2.FONT_HERSHEY_SIMPLEX, .42,
-                    (211, 229, 238), 1, cv2.LINE_AA)
-        if self.recorded_video and self.recorded_video.isOpened():
-            ok, frame = self.recorded_video.read()
-            if ok:
-                self.recorded_frame = cv2.resize(frame, (320, 180))
-                front = self.recorded_frame.copy()
-            else:
-                self.recorded_video.release()
-                self.recorded_video = None
-                self.media_status.configure(text="FONTE: SINTÉTICA", fg=CYAN)
-                self._log("Fim do vídeo gravado; visualização sintética retomada")
+        front = self._synthetic_front(position)
+        if self.recorded_video:
+            if self.playback_next is not None and not self.playback_paused:
+                elapsed = time.monotonic() - self.playback_start_wall + self.playback_start_timestamp
+                if elapsed >= self.playback_next.timestamp_s:
+                    self._use_playback_sample(self.playback_next)
+                    self.playback_next = self.recorded_video.read()
+            if self.recorded_frame is not None:
+                front = cv2.resize(self.recorded_frame, (320, 180))
         bottom = np.zeros((180, 320, 3), dtype=np.uint8)
         bottom[:] = (26, 36, 30)
         cx, cy = 160, 80
@@ -432,18 +782,28 @@ class AeroControlCenter:
         cv2.putText(bottom, "SINTETICO / CAM INFERIOR", (9, 18), cv2.FONT_HERSHEY_SIMPLEX, .42,
                     (211, 229, 238), 1, cv2.LINE_AA)
         now = time.monotonic()
-        if now - self.last_perception_time >= 1.0:
-            source = "RECORDED" if self.recorded_frame is not None else "SIMULATED"
-            report = self.perception.process(front, source)
+        if now - self.last_perception_time >= .5:
+            source = "RECORDED" if self.recorded_video else "SIMULATED"
+            self.perception.submit(front, source)
+            self.last_perception_time = now
+        outcome = self.perception.poll()
+        if outcome is not None:
+            if outcome.error:
+                self.ai_status.configure(text="ERRO IA LOCAL", foreground=RED)
+                self._log(f"Inferência local: {outcome.error}")
+            else:
+                self.latest_perception = outcome.result
+        report = self.latest_perception
+        if report is not None:
             choices = [f"#{item['track_id']} {item['label']} {item['confidence']:.2f}"
                        for item in report.detections]
             self.track_selector.configure(values=choices)
             if not choices:
                 self.track_var.set("Sem alvo selecionado")
                 self.framing_offset = 0.0
-            elif self.perception.selected_track_id is not None:
+            elif self.selected_track_id is not None:
                 selected = next((item for item in report.detections
-                                 if item["track_id"] == self.perception.selected_track_id), None)
+                                 if item["track_id"] == self.selected_track_id), None)
                 if selected:
                     self.track_var.set(next((choice for choice in choices
                                              if choice.startswith(f"#{selected['track_id']} ")), choices[0]))
@@ -459,7 +819,6 @@ class AeroControlCenter:
                 cv2.rectangle(front, (x, y), (x + w, y + h), (70, 220, 150), 2)
                 cv2.putText(front, f"{item['label']} #{item['track_id']} {item['confidence']:.2f}",
                             (x, max(12, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, .35, (70, 220, 150), 1)
-            self.last_perception_time = now
         gray = cv2.cvtColor(front, cv2.COLOR_BGR2GRAY)
         if self.last_gray is not None:
             estimate = self.odometry.optical_flow(self.last_gray, gray)
@@ -480,8 +839,23 @@ class AeroControlCenter:
                                    fg=GREEN if not state.communication_failed else RED)
 
     def _project(self, x, y, z, center, scale):
-        cx, cy = center
-        return cx + (x - y) * scale * .72, cy + (x + y) * scale * .34 - z * scale
+        return self.scene_view.project((x, y, z), center, scale)
+
+    def _scene_zoom(self, event, factor=None):
+        self.scene_view.zoom_by(factor if factor else (1.12 if event.delta > 0 else 1 / 1.12))
+        self._draw_scene()
+
+    def _scene_drag_start(self, event):
+        self.scene_drag = (event.x, event.y)
+
+    def _scene_rotate(self, event):
+        if self.scene_drag is None:
+            return
+        x, y = self.scene_drag
+        self.scene_view.rotate((event.x - x) * .6)
+        self.scene_view.tilt((event.y - y) * .25)
+        self.scene_drag = (event.x, event.y)
+        self._draw_scene()
 
     def _draw_scene(self):
         if not hasattr(self, "scene"):
@@ -522,10 +896,18 @@ class AeroControlCenter:
             for sample in path[::max(1, len(path) // 8)]:
                 px, py = self._project(sample.x, sample.y, sample.z, (cx, cy), scale)
                 canvas.create_oval(px - 3, py - 3, px + 3, py + 3, fill=CYAN, outline="")
-        for point in self.route_points:
+        for index, point in enumerate(self.route_points):
             px, py = self._project(*point, (cx, cy), scale)
             canvas.create_oval(px - 4, py - 4, px + 4, py + 4, fill=AMBER, outline="")
-        state = self.runtime.last_state
+            canvas.create_text(px + 9, py - 10, text=str(index + 1),
+                               fill=AMBER, font=("DejaVu Sans", 8, "bold"))
+        if len(self.trajectory) > 1:
+            coords = []
+            for point in list(self.trajectory)[::max(1, len(self.trajectory) // 500)]:
+                coords.extend(self._project(*point, (cx, cy), scale))
+            if len(coords) >= 4:
+                canvas.create_line(*coords, fill=GREEN, width=2)
+        state = self.display_state or self.runtime.last_state
         position = state.position if state else self.runtime.simulator.position
         dx, dy = self._project(*position, (cx, cy), scale)
         yaw = state.orientation_rpy[2] if state else 0
@@ -535,6 +917,44 @@ class AeroControlCenter:
         canvas.create_text(dx, dy + 17, text="AERO SIM", fill=CYAN, font=("DejaVu Sans", 8, "bold"))
         canvas.create_text(width - 12, 16, text="XYZ / M · SIMULADO", anchor="ne", fill=MUTED,
                            font=("DejaVu Sans Mono", 8))
+        canvas.create_text(12, 16, text="— PLANO     — TRAJETÓRIA", anchor="nw", fill=CYAN,
+                           font=("DejaVu Sans Mono", 8))
+
+    def _append_metrics(self, state):
+        if not self.trajectory or math.dist(self.trajectory[-1], state.position) >= .01:
+            self.trajectory.append(tuple(state.position))
+        speed = math.sqrt(sum(v * v for v in state.velocity))
+        error = 0.0
+        if self.mission and not self.recorded_video:
+            samples = self.mission.samples
+            error = min(math.dist(state.position, (point.x, point.y, point.z))
+                        for point in samples[::max(1, len(samples) // 200)])
+        self.metric_history.append({"altitude": state.position[2], "speed": speed,
+                                    "battery": state.battery * 100, "error": error,
+                                    "vision": self.flow_confidence * 100})
+
+    def _draw_graphs(self):
+        values = list(self.metric_history)[-240:]
+        for key, (canvas, label, color) in self.graph_canvases.items():
+            canvas.delete("all")
+            width, height = max(160, canvas.winfo_width()), max(70, canvas.winfo_height())
+            canvas.create_text(9, 8, text=label, anchor="nw", fill=MUTED,
+                               font=("DejaVu Sans", 8, "bold"))
+            canvas.create_line(9, height - 16, width - 9, height - 16, fill="#253748")
+            if not values:
+                continue
+            series = [item[key] for item in values]
+            lower, upper = min(series), max(series)
+            if upper - lower < .1:
+                upper = lower + .1
+            points = []
+            for index, value in enumerate(series):
+                points.extend((9 + index * (width - 18) / max(1, len(series) - 1),
+                               height - 17 - (value - lower) / (upper - lower) * (height - 42)))
+            if len(points) >= 4:
+                canvas.create_line(*points, fill=color, width=2)
+            canvas.create_text(width - 9, 8, text=f"{series[-1]:.2f}", anchor="ne", fill=color,
+                               font=("DejaVu Sans Mono", 9, "bold"))
 
     def _tick(self):
         if not self.root.winfo_exists():
@@ -548,19 +968,40 @@ class AeroControlCenter:
                 self.runtime.last_state = payload
             elif kind == "done":
                 self.mission_active = False
-                self.execute_button.configure(state="normal")
+                if not self.runtime.simulator.emergency_latched:
+                    self.execute_button.configure(state="normal")
                 self._log(f"Missão simulada {'concluída' if payload.completed else 'interrompida'} · "
                           f"colisão={payload.collision} · comunicação={payload.communication_failed}")
+            elif kind == "assist_done":
+                self.mission_active = False
+                if not self.runtime.simulator.emergency_latched:
+                    self.execute_button.configure(state="normal")
+                self._log(f"Assistência simulada {payload.mode}: {payload.reason} · "
+                          f"erro máximo={payload.max_position_error_m:.2f} m · "
+                          f"confiança mínima={payload.min_estimate_confidence:.2f}")
             elif kind == "error":
                 self.mission_active = False
-                self.execute_button.configure(state="normal")
+                if not self.runtime.simulator.emergency_latched:
+                    self.execute_button.configure(state="normal")
                 self._log(f"Falha da simulação: {payload}")
         state = self.runtime.last_state if self.mission_active else self.runtime.tick()
         front, bottom = self._camera_frames()
-        if self.recorder.active:
-            self.recorder.write(front)
-        self._update_values(state)
+        if state is None:
+            state = self.runtime.tick()
+        display_state = state
+        if self.recorded_video and isinstance(self.playback_telemetry, dict):
+            try:
+                if all(key in self.playback_telemetry for key in ("time_s", "position", "velocity", "orientation_rpy")):
+                    display_state = SimState(**self.playback_telemetry)
+            except TypeError:
+                pass
+        self.display_state = display_state
+        self._update_values(display_state)
+        self._append_metrics(display_state)
         self._draw_scene()
+        if time.monotonic() - self.graph_last_draw >= .3:
+            self._draw_graphs()
+            self.graph_last_draw = time.monotonic()
         cpu_now, wall_now = time.process_time(), time.monotonic()
         cpu_prev, wall_prev = self.cpu_previous
         cpu_percent = 100 * (cpu_now - cpu_prev) / max(1e-6, wall_now - wall_prev)
@@ -587,13 +1028,18 @@ class AeroControlCenter:
             except ValueError:
                 return
             self.perception.select_track(track_id)
+            self.selected_track_id = track_id
             self._log(f"Alvo #{track_id} selecionado para enquadramento cinematográfico simulado")
 
     def close(self):
         if self.recorder.active:
-            self.recorder.stop()
+            try:
+                self.recorder.stop()
+            except RuntimeError as exc:
+                self._log(f"Falha ao fechar gravação: {exc}")
         if self.recorded_video:
-            self.recorded_video.release()
+            self.recorded_video.close()
+        self.perception.close()
         self.runtime.cancel_event.set()
         self.root.destroy()
 
