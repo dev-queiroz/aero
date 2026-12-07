@@ -74,10 +74,10 @@ class ControlCenterIntegrationTests(unittest.TestCase):
 
     def test_close_cancels_pending_gui_tick(self):
         app = self.app
-        tick_id = app._tick_after_id
+        timer_ids = (app._tick_after_id, app._video_after_id)
         with patch.object(app.root, "after_cancel", wraps=app.root.after_cancel) as cancel:
             app.close()
-        cancel.assert_called_once_with(tick_id)
+        self.assertCountEqual([item.args[0] for item in cancel.call_args_list], timer_ids)
 
     def tearDown(self):
         if hasattr(self, "app"):

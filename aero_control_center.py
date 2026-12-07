@@ -126,6 +126,7 @@ class AeroControlCenter:
         self._log("Estação aberta. Nenhum dispositivo físico foi conectado.")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self._tick_after_id = self.root.after(60, self._tick)
+        self._video_after_id = self.root.after(40, self._video_tick)
 
     def _setup_style(self):
         style = ttk.Style()
@@ -1145,10 +1146,7 @@ class AeroControlCenter:
     def _synthetic_front(self, position, width=320, height=180):
         return render_synthetic_front(position, self.framing_offset, (width, height))
 
-    def _camera_frames(self):
-        state = self.runtime.last_state
-        position = state.position if state else (0, 0, 0.3)
-        front = self._synthetic_front(position)
+    def _poll_live_video_sources(self):
         if self.studio_video:
             incoming = self.studio_video.poll_frame()
             if incoming is not None:
@@ -1187,6 +1185,36 @@ class AeroControlCenter:
                 self.live_camera_id = f"webcam_{self.webcam_source.device_index}"
             while (event := self.webcam_source.poll_event()) is not None:
                 self._log(str(event))
+
+    def _video_tick(self):
+        if not self.root.winfo_exists():
+            return
+        self._poll_live_video_sources()
+        if self.live_frame_source:
+            if (self.live_frame is not None and self.live_frame_arrival is not None and
+                    time.monotonic() - self.live_frame_arrival <= 2.0):
+                frame = cv2.resize(self.live_frame, (320, 180))
+            else:
+                frame = np.zeros((180, 320, 3), dtype=np.uint8)
+                cv2.putText(frame, "T6 VIDEO SEM SINAL", (26, 92), cv2.FONT_HERSHEY_SIMPLEX,
+                            .75, (82, 187, 245), 2, cv2.LINE_AA)
+            photo = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)),
+                                       master=self.root)
+            if not self.camera_photos:
+                self.camera_photos = [None, None]
+            self.camera_photos[0] = photo
+            canvas = self.camera_canvases[0]
+            canvas.delete("all")
+            canvas.create_image(max(1, canvas.winfo_width()) / 2,
+                                max(1, canvas.winfo_height()) / 2, image=photo)
+        self._video_after_id = self.root.after(40, self._video_tick)
+
+    def _camera_frames(self, poll_live=True):
+        state = self.runtime.last_state
+        position = state.position if state else (0, 0, 0.3)
+        front = self._synthetic_front(position)
+        if poll_live:
+            self._poll_live_video_sources()
         if self.live_frame_source:
             if (self.live_frame is not None and self.live_frame_arrival is not None and
                     time.monotonic() - self.live_frame_arrival <= 2.0):
@@ -1587,7 +1615,7 @@ class AeroControlCenter:
                     self.execute_button.configure(state="normal")
                 self._log(f"Falha da simulação: {payload}")
         state = self.runtime.last_state if self.mission_active else self.runtime.tick()
-        front, bottom = self._camera_frames()
+        front, bottom = self._camera_frames(poll_live=False)
         if state is None:
             state = self.runtime.tick()
         display_state = state
@@ -1617,7 +1645,9 @@ class AeroControlCenter:
         self.camera_photos = [ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)),
                                                  master=self.root)
                               for image in (front, bottom)]
-        for canvas, photo in zip(self.camera_canvases, self.camera_photos):
+        for index, (canvas, photo) in enumerate(zip(self.camera_canvases, self.camera_photos)):
+            if index == 0 and self.live_frame_source:
+                continue  # Live video is polled/redrawn by the lighter 25 Hz loop.
             canvas.delete("all")
             canvas.create_image(max(1, canvas.winfo_width()) / 2, max(1, canvas.winfo_height()) / 2,
                                 image=photo)
@@ -1659,6 +1689,12 @@ class AeroControlCenter:
             except tk.TclError:
                 pass
             self._tick_after_id = None
+        if self._video_after_id is not None:
+            try:
+                self.root.after_cancel(self._video_after_id)
+            except tk.TclError:
+                pass
+            self._video_after_id = None
         if self.recorder.active:
             try:
                 self.recorder.stop()

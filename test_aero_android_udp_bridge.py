@@ -2,7 +2,7 @@ import socket
 import struct
 import unittest
 
-from aero_android_udp_bridge import DatagramFramer, VideoDatagramGate
+from aero_android_udp_bridge import AndroidT6VideoSource, DatagramFramer, VideoDatagramGate
 
 
 class AndroidUdpBridgeTests(unittest.TestCase):
@@ -40,6 +40,13 @@ class AndroidUdpBridgeTests(unittest.TestCase):
         for value in (b"", b"x" * 65508):
             with self.assertRaises(ValueError):
                 DatagramFramer.encode(value)
+
+    def test_host_statistics_are_observation_only_and_snapshot_isolated(self):
+        source = AndroidT6VideoSource("test-device", "adb")
+        snapshot = source.stats()
+        self.assertEqual(snapshot["udp_datagrams"], 0)
+        snapshot["udp_datagrams"] = 99
+        self.assertEqual(source.stats()["udp_datagrams"], 0)
 
 
 if __name__ == "__main__":

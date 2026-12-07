@@ -103,6 +103,15 @@ class AndroidT6VideoSource:
         self._arrival_times: deque[float] = deque(maxlen=100)
         self._camera_profile: str | None = None
         self._log = None
+        self._stats_lock = threading.Lock()
+        self._stats = {"tcp_bytes": 0, "udp_datagrams": 0, "udp_bytes": 0,
+                       "jpeg_frames": 0, "invalid_jpegs": 0, "queue_overwrites": 0,
+                       "largest_datagram": 0, "last_frame_monotonic": None}
+
+    def stats(self) -> dict:
+        """Snapshot Linux-side relay counters; counters are observations, not T6 telemetry."""
+        with self._stats_lock:
+            return dict(self._stats)
 
     def _adb(self, *args: str, timeout: float | None = None) -> str:
         result = subprocess.run([self.adb_path, "-s", self.serial, *args],
@@ -131,8 +140,13 @@ class AndroidT6VideoSource:
         # Android service startup can take several seconds on vendor ROMs;
         # keep the reverse listener alive longer than the adb command timeout.
         self.listener.settimeout(max(30.0, self.timeout))
-        self._adb("reverse", f"tcp:{self.reverse_port}", f"tcp:{self.reverse_port}")
         try:
+            # A previous stop can leave BridgeActivity at the top of the task stack;
+            # `am start` then delivers an intent to that instance without reliably
+            # restarting its service. Reset only our auxiliary app process before a
+            # new opt-in session. This does not touch the T6 app or Android networking.
+            self._adb("shell", "am", "force-stop", ADB_PACKAGE)
+            self._adb("reverse", f"tcp:{self.reverse_port}", f"tcp:{self.reverse_port}")
             self._adb("shell", "am", "start", "-n", ADB_ACTIVITY,
                       "--ei", "port", str(self.reverse_port),
                       "--es", "drone", self.drone, "--ez", "auto", "true")
@@ -187,7 +201,13 @@ class AndroidT6VideoSource:
             if not chunk:
                 break
             received_at = time.monotonic()
+            with self._stats_lock:
+                self._stats["tcp_bytes"] += len(chunk)
             for datagram in framer.feed(chunk):
+                with self._stats_lock:
+                    self._stats["udp_datagrams"] += 1
+                    self._stats["udp_bytes"] += len(datagram)
+                    self._stats["largest_datagram"] = max(self._stats["largest_datagram"], len(datagram))
                 self._record("t6_udp8080", datagram)
                 if datagram in (bytes.fromhex("5500010000000199"),
                                  bytes.fromhex("5500020000000299")):
@@ -195,8 +215,13 @@ class AndroidT6VideoSource:
                 for jpeg in parser.push(datagram):
                     image = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
                     if image is None:
+                        with self._stats_lock:
+                            self._stats["invalid_jpegs"] += 1
                         self.events.put("Datagrama recebido, mas JPEG inválido foi rejeitado.")
                         continue
+                    with self._stats_lock:
+                        self._stats["jpeg_frames"] += 1
+                        self._stats["last_frame_monotonic"] = received_at
                     self._arrival_times.append(received_at)
                     times = np.fromiter(self._arrival_times, dtype=float)
                     fps = (len(times) - 1) / (times[-1] - times[0]) if len(times) > 1 and times[-1] > times[0] else None
@@ -204,6 +229,8 @@ class AndroidT6VideoSource:
                     frame = AndroidVideoFrame(image, received_at, fps, gap, self._camera_profile)
                     try:
                         self.frames.get_nowait()
+                        with self._stats_lock:
+                            self._stats["queue_overwrites"] += 1
                     except queue.Empty:
                         pass
                     self.frames.put_nowait(frame)

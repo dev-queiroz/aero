@@ -17,9 +17,11 @@ import java.io.DataOutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Android Wi-Fi (T6 UDP/8080) <-> ADB reverse USB TCP relay.
@@ -32,6 +34,8 @@ public final class UdpBridgeService extends Service {
     private Thread worker;
     private volatile Socket stream;
     private volatile DatagramSocket video;
+    private final AtomicLong udpPackets = new AtomicLong();
+    private final AtomicLong udpBytes = new AtomicLong();
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (active.get()) return START_NOT_STICKY;
@@ -63,7 +67,14 @@ public final class UdpBridgeService extends Service {
             InetAddress drone = InetAddress.getByName("192.168.4.153");
             DatagramSocket udp = new DatagramSocket(null);
             video = udp;
+            udp.setReceiveBufferSize(1024 * 1024);
             udp.setSoTimeout(300);
+            // Give DatagramSocket a concrete local bind before associating its
+            // route with the T6 Wi-Fi Network. Some Android builds otherwise
+            // auto-bind on first send after Network.bindSocket and report
+            // "already bound" from DatagramSocket.send(). Port 0 is ephemeral
+            // and does not modify device-wide routing or expose a listener.
+            udp.bind(new InetSocketAddress(0));
             Network wifi = findT6Wifi(drone);
             if (wifi == null) throw new IllegalStateException("Wi-Fi do T6 sem rota local observável");
             wifi.bindSocket(udp); // Per-socket binding only; does not change Android routing.
@@ -133,15 +144,36 @@ public final class UdpBridgeService extends Service {
 
     private void forwardDatagrams(DatagramSocket udp, InetAddress drone, DataOutputStream output) {
         byte[] buffer = new byte[MAX_DATAGRAM];
+        long windowStart = System.nanoTime();
+        long windowPackets = 0, windowBytes = 0, windowMax = 0, windowForwardMs = 0;
         while (active.get() && !Thread.currentThread().isInterrupted()) {
             DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
             try {
                 udp.receive(packet);
-                if (!drone.equals(packet.getAddress()) || packet.getPort() != 8080) continue;
+                if (!drone.equals(packet.getAddress()) || packet.getPort() != 8080) {
+                    Log.w(TAG, "discarded UDP source=" + packet.getAddress() + ":" + packet.getPort());
+                    continue;
+                }
+                long writeStart = System.nanoTime();
                 synchronized (output) {
                     output.writeShort(packet.getLength());
                     output.write(packet.getData(), packet.getOffset(), packet.getLength());
                     output.flush();
+                }
+                long writeMs = (System.nanoTime() - writeStart) / 1_000_000;
+                udpPackets.incrementAndGet();
+                udpBytes.addAndGet(packet.getLength());
+                windowPackets++; windowBytes += packet.getLength();
+                windowMax = Math.max(windowMax, packet.getLength());
+                windowForwardMs = Math.max(windowForwardMs, writeMs);
+                long now = System.nanoTime();
+                if (now - windowStart >= 5_000_000_000L) {
+                    Log.i(TAG, "video stats udp_packets=" + udpPackets.get() +
+                            " udp_bytes=" + udpBytes.get() + " window_packets=" + windowPackets +
+                            " window_bytes=" + windowBytes + " max_datagram=" + windowMax +
+                            " max_tcp_forward_ms=" + windowForwardMs +
+                            " socket_rcvbuf=" + udp.getReceiveBufferSize());
+                    windowStart = now; windowPackets = windowBytes = windowMax = windowForwardMs = 0;
                 }
             } catch (SocketTimeoutException ignored) {
             } catch (Exception error) {
