@@ -33,3 +33,20 @@ Para vídeo ao vivo, copie `aero-rede.example.json` para `aero-rede.local.json` 
 & .\.aero-venv\Scripts\python.exe -m unittest -v
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test_capturar.ps1
 ```
+
+## Simulação de voo offline
+
+`aero_voo.py` executa uma rota XYZ local com vento como aceleração externa e correção por
+realimentação. É um modelo didático de ponto material, não uma previsão de voo real e não
+se conecta a motores ou ao drone. Gere uma rota sintética com:
+
+```sh
+python aero_voo.py --output resultados/rota-simulada.json
+```
+
+O relatório marca `simulation_only`, registra a trajetória em metros e não representa
+medições físicas. A validação automatizada roda com `python -m unittest -v`.
+
+`aero_recon.py` oferece triangulação estéreo experimental para correspondências de
+pixels e matrizes de projeção já calibradas. Não estima calibração nem encontra pontos;
+as coordenadas só são métricas se a calibração incluir uma escala conhecida.

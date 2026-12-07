@@ -47,7 +47,11 @@ def serve(output, ready, stop, seconds, bind=LOOPBACK, peer=LOOPBACK, inject_los
         sockets = {}
         for port in (8080, 8090):
             server = resources.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            # Windows exposes SO_EXCLUSIVEADDRUSE; on Linux the default UDP
+            # bind is exclusive unless SO_REUSEADDR is explicitly requested.
+            exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if exclusive is not None:
+                server.setsockopt(socket.SOL_SOCKET, exclusive, 1)
             server.bind((bind, port))
             sockets[port] = server
 
