@@ -3,6 +3,7 @@
 import math
 import os
 import queue
+import shutil
 import threading
 import time
 import tkinter as tk
@@ -26,6 +27,7 @@ from aero_visual_odometry import CameraCalibration, VisualOdometry
 from aero_studio_adapter import StudioT6VideoAdapter
 from aero_calibration import CalibrationAssistant
 from aero_camera_source import WebcamFrameSource
+from aero_android_screen import AndroidAdbScreenSource
 from aero_camera_degradation import CameraChannelSimulator, CameraDegradation
 from aero_visual_navigation import IncrementalVisualMapper, VisualAssistAdvisor
 
@@ -44,6 +46,7 @@ class AeroControlCenter:
     def __init__(self, root):
         cv2.setNumThreads(1)
         self.root = root
+        self._closed = False
         self.root.title("AERO • Control Center")
         self.root.geometry("1540x970")
         self.root.minsize(1220, 780)
@@ -96,6 +99,7 @@ class AeroControlCenter:
         self.recorded_video = None
         self.studio_video = None
         self.webcam_source = None
+        self.android_screen_source = None
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -121,7 +125,7 @@ class AeroControlCenter:
         self._build()
         self._log("Estação aberta. Nenhum dispositivo físico foi conectado.")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.root.after(60, self._tick)
+        self._tick_after_id = self.root.after(60, self._tick)
 
     def _setup_style(self):
         style = ttk.Style()
@@ -274,6 +278,8 @@ class AeroControlCenter:
                    command=self.switch_t6_camera).pack(fill="x", pady=(4, 0))
         ttk.Button(telemetry, text="Abrir webcam local selecionada",
                    command=self.open_webcam).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Abrir tela WiFi_CAM via Android USB · somente visualização",
+                   command=self.open_android_screen).pack(fill="x", pady=(4, 0))
         ttk.Button(telemetry, text="Assistente de calibração visual",
                    command=self.open_calibration_assistant).pack(fill="x", pady=(4, 0))
         tracking_row = ttk.Frame(telemetry, style="Panel.TFrame")
@@ -728,10 +734,12 @@ class AeroControlCenter:
             try:
                 media_source = (self.live_frame_source if self.live_frame is not None else
                                 "RECORDED" if self.recorded_video else "SIMULATED")
-                if (self.live_frame_source in ("T6_VIDEO", "WEBCAM") and
+                if (self.live_frame_source in ("T6_VIDEO", "WEBCAM", "ANDROID_SCREEN") and
                         isinstance(self.live_frame, np.ndarray)):
                     height, width = self.live_frame.shape[:2]
-                    fps = self.live_frame_fps or (22 if width == 640 else 15)
+                    fallback_fps = (1 if self.live_frame_source == "ANDROID_SCREEN" else
+                                    22 if width == 640 else 15)
+                    fps = self.live_frame_fps or fallback_fps
                     fps = max(1, min(120, float(fps)))
                     self.recorder = AsyncMediaRecorder(fps, (width - width % 2, height - height % 2))
                     self._recording_uses_native_size = True
@@ -814,6 +822,63 @@ class AeroControlCenter:
             return
         self.root.after(max(1, round(1000 / self.recorder.fps)), self._record_frame)
 
+    def _stop_android_screen(self):
+        if self.android_screen_source:
+            self.android_screen_source.close(wait=False)
+            self.android_screen_source = None
+
+    def open_android_screen(self):
+        serial = simpledialog.askstring(
+            "Android USB · visualização",
+            "Informe o serial do Android exibido por `adb devices`. O AERO só captura a tela;\n"
+            "abra manualmente o preview do WiFi_CAM e não toque em controles de voo:",
+            parent=self.root)
+        if not serial:
+            return
+        if not messagebox.askyesno(
+                "Captura visual somente leitura",
+                "Confirme que o WiFi_CAM está mostrando apenas a visualização e que as quatro hélices estão removidas.\n\n"
+                "O AERO executará apenas `adb exec-out screencap -p`; isso captura a tela Android, não o fluxo bruto da câmera.\n"
+                "Nenhum toque, comando ao drone ou alteração de rede será enviado.", parent=self.root):
+            return
+        adb_path = shutil.which("adb")
+        if adb_path is None:
+            adb_path = filedialog.askopenfilename(
+                title="Selecionar o executável adb",
+                filetypes=(("ADB", "adb"), ("Todos", "*")))
+            if not adb_path:
+                return
+        try:
+            if self.studio_video:
+                self.studio_video.close()
+                self.studio_video = None
+            if self.webcam_source:
+                self.webcam_source.close()
+                self.webcam_source = None
+            self._stop_android_screen()
+            if self.recorded_video:
+                self.recorded_video.close()
+                self.recorded_video = None
+            self.android_screen_source = AndroidAdbScreenSource(serial, adb_path=adb_path)
+            self.android_screen_source.start()
+            self.live_frame = None
+            self.live_frame_source = "ANDROID_SCREEN"
+            self.live_frame_arrival = None
+            self.live_frame_source_timestamp = None
+            self.live_frame_fps = None
+            self.live_frame_gap_p95_ms = None
+            self.live_camera_id = "android_wifi_cam_screen"
+            self.media_status.configure(text="ANDROID USB · CAPTURA DE TELA", fg=AMBER)
+            self.connection.configure(text="● ADB USB · LEITURA DE TELA", fg=AMBER)
+            self.telemetry_heading.configure(text="WIFI_CAM NA TELA · SEM TELEMETRIA FÍSICA")
+            self.camera_sim_label.configure(text="ANDROID USB · TELA DO WIFI_CAM, NÃO É FLUXO BRUTO DE CÂMERA")
+            self._log("Captura de tela Android iniciada por ADB USB. Fonte opt-in somente leitura; sem telemetria física.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            if self.android_screen_source:
+                self.android_screen_source.close(wait=False)
+                self.android_screen_source = None
+            messagebox.showerror("Android ADB indisponível", str(exc))
+
     def open_recorded_video(self):
         path = filedialog.askopenfilename(title="Abrir arquivo gravado", filetypes=(
             ("Vídeo", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")))
@@ -825,6 +890,7 @@ class AeroControlCenter:
         if self.webcam_source:
             self.webcam_source.close()
             self.webcam_source = None
+        self._stop_android_screen()
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -853,6 +919,7 @@ class AeroControlCenter:
                                     fg=AMBER)
         self.telemetry_heading.configure(text=("TELEMETRIA GRAVADA · SIMULADA" if capture.source == "SIMULATED"
                                                else "VÍDEO T6 · SEM TELEMETRIA FÍSICA" if capture.source == "T6_VIDEO"
+                                               else "CAPTURA DE TELA ANDROID · SEM TELEMETRIA FÍSICA" if capture.source == "ANDROID_SCREEN"
                                                else "TELEMETRIA GRAVADA · ARQUIVO" if capture.source == "RECORDED"
                                                else "TELEMETRIA SINTÉTICA · SEM SINCRONIA"))
         self._log(f"Mídia local aberta para análise offline: {Path(path).name}")
@@ -867,6 +934,7 @@ class AeroControlCenter:
         if self.webcam_source:
             self.webcam_source.close()
             self.webcam_source = None
+        self._stop_android_screen()
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -914,6 +982,7 @@ class AeroControlCenter:
                 "a porta de controle 8090 permanece bloqueada. Nenhum motor será acionado."):
             return
         try:
+            self._stop_android_screen()
             if self.studio_video:
                 self.studio_video.close()
                 self.studio_video = None
@@ -953,6 +1022,7 @@ class AeroControlCenter:
         if device is None:
             return
         try:
+            self._stop_android_screen()
             if self.studio_video:
                 self.studio_video.close()
                 self.studio_video = None
@@ -1090,6 +1160,24 @@ class AeroControlCenter:
                 self.live_camera_id = f"webcam_{self.webcam_source.device_index}"
             while (event := self.webcam_source.poll_event()) is not None:
                 self._log(str(event))
+        if self.android_screen_source:
+            incoming = self.android_screen_source.poll()
+            if incoming is not None:
+                self.live_frame = incoming[0]
+                self.live_frame_sequence += 1
+                self.live_frame_arrival = incoming[1]
+                self.live_frame_source_timestamp = incoming[1]
+                self.live_frame_fps = incoming[2]
+                self.live_frame_gap_p95_ms = incoming[3]
+                self.live_camera_id = "android_wifi_cam_screen"
+                if self.android_screen_source.capture_latency_ms is not None:
+                    self.camera_sim_label.configure(
+                        text=(f"TELA ANDROID USB · {self.live_frame.shape[1]}×{self.live_frame.shape[0]} · "
+                              f"{self.live_frame_fps or 0:.1f} capturas/s · "
+                              f"ADB+PNG {self.android_screen_source.capture_latency_ms:.0f} ms · "
+                              "não é FPS/latência da câmera"))
+            while (event := self.android_screen_source.poll_event()) is not None:
+                self._log(str(event))
         if self.live_frame_source:
             if (self.live_frame is not None and self.live_frame_arrival is not None and
                     time.monotonic() - self.live_frame_arrival <= 2.0):
@@ -1097,7 +1185,9 @@ class AeroControlCenter:
             else:
                 self.live_frame = None
                 front = np.zeros((180, 320, 3), dtype=np.uint8)
-                label = "T6 VIDEO SEM SINAL" if self.live_frame_source == "T6_VIDEO" else "WEBCAM SEM SINAL"
+                label = ("ANDROID USB SEM QUADRO" if self.live_frame_source == "ANDROID_SCREEN" else
+                         "T6 VIDEO SEM SINAL" if self.live_frame_source == "T6_VIDEO" else
+                         "WEBCAM SEM SINAL")
                 cv2.putText(front, label, (26, 92), cv2.FONT_HERSHEY_SIMPLEX,
                             .75, (82, 187, 245), 2, cv2.LINE_AA)
         if self.recorded_video:
@@ -1153,7 +1243,8 @@ class AeroControlCenter:
         if self.ai_enabled and now - self.last_perception_time >= .5:
             source = (self.live_frame_source if self.live_frame_source else
                       "RECORDED" if self.recorded_video else "SIMULATED")
-            self.perception.submit(front, source)
+            perception_frame = self.live_frame if self.live_frame_source and self.live_frame is not None else front
+            self.perception.submit(perception_frame, source)
             self.last_perception_time = now
         outcome = self.perception.poll()
         if outcome is not None:
@@ -1521,7 +1612,7 @@ class AeroControlCenter:
             canvas.delete("all")
             canvas.create_image(max(1, canvas.winfo_width()) / 2, max(1, canvas.winfo_height()) / 2,
                                 image=photo)
-        self.root.after(80, self._tick)
+        self._tick_after_id = self.root.after(80, self._tick)
 
     def select_track(self, event=None):
         selected = self.track_var.get()
@@ -1550,6 +1641,15 @@ class AeroControlCenter:
             self._log("Inferência local desativada; modelo será liberado pelo worker.")
 
     def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        if self._tick_after_id is not None:
+            try:
+                self.root.after_cancel(self._tick_after_id)
+            except tk.TclError:
+                pass
+            self._tick_after_id = None
         if self.recorder.active:
             try:
                 self.recorder.stop()
@@ -1559,6 +1659,8 @@ class AeroControlCenter:
             self.studio_video.close(wait=False)
         if self.webcam_source:
             self.webcam_source.close(wait=False)
+        if self.android_screen_source:
+            self.android_screen_source.close(wait=False)
         if self.recorded_video:
             self.recorded_video.close()
         self.perception.close(wait=True)

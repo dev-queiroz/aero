@@ -3,6 +3,16 @@
 Atualizado: 2026-12-07
 Base da Fase 03: commit `c585529` em `main`. A seção da Fase 02 abaixo preserva o histórico anterior.
 
+## Validação física assistida por Android — bancada 2026-12-07
+
+- O operador confirmou a remoção das quatro hélices. Nenhum comando de voo foi enviado e nenhum motor foi acionado.
+- O host Linux não tem adaptador Wi-Fi. Ethernet `enp5s0` manteve a rota padrão via `192.168.0.1`; HTTPS ao GitHub respondeu 200 antes e depois da inspeção. Não houve alteração de interface, rota ou roteador.
+- ADB não estava instalado no host; o pacote oficial Ubuntu e bibliotecas necessárias foram extraídos em `/tmp`, sem instalar pacotes. ADB USB reconheceu o Android autorizado; Android 13 e WiFi_CAM 6.2.2 instalados pela Play Store. O operador informou que o Android está na rede do T6 e o endereço observado foi `192.168.4.100`.
+- A fonte opcional `aero_android_screen.py` e o botão do Control Center executam apenas `adb exec-out screencap -p`, com serial explícito, fila de último quadro e rótulo de captura da tela (não fluxo bruto). Teste USB na tela inicial: 4 quadros/7 s, 1080×2400, 0,58 captura/s, intervalo P95 1719,5 ms e round-trip ADB+PNG mediana/P95 1701,1/1703,1 ms. Não usar esse ritmo para VO, estabilização ou inferir FPS/latência da câmera.
+- A visualização do WiFi_CAM não chegou a primeiro plano nesta execução; não foi recebida imagem do T6, nem validados alternância das câmeras, resolução/FPS do vídeo, detecção de objetos, fluxo óptico, calibração ou marcadores em imagens físicas. Logo, não há métricas de precisão física a reportar.
+- A ponte ADB por USB transfere a tela do Android, mas não expõe ao Linux a interface Wi-Fi nem preserva os datagramas UDP fragmentados do fluxo T6. USB tethering poderia criar interfaces/rotas no host; não foi ativado para preservar a Ethernet. Caminho equivalente preparado: AERO Studio no Windows com AX201, sessão supervisionada e filtro da porta de controle 8090 conforme [`AERO-STUDIO.md`](AERO-STUDIO.md). Continuar os ensaios reais após abrir manualmente apenas a visualização WiFi_CAM; para precisão VO usar o receptor bruto Windows ou uma captura PCAP validada.
+- Alterações desta sessão: fonte ADB somente leitura e rótulos separados no Control Center/percepção; o fechamento da janela agora cancela o callback Tk pendente. Verificação Linux/X11: `compileall`, `git diff --check` e `DISPLAY=:1 ./.aero-venv/bin/python -m unittest discover -q` — **142 testes passaram**. Testes de fonte com dados sintéticos e contratos ADB passaram; a integração com quadros T6 reais permanece pendente.
+
 ## Fase 06 — precisão e confiabilidade perceptiva
 
 Base: commit `a9c3c81`. Evidências, reprodução e protocolo passivo para Windows em [`docs/FASE06_PERCEPTUAL_RELIABILITY.md`](docs/FASE06_PERCEPTUAL_RELIABILITY.md). Nenhuma atuação física, rede do host ou firmware foi utilizada.

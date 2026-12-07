@@ -120,6 +120,19 @@ class LocalMediaTests(unittest.TestCase):
                 sample = replay.seek(1)
                 self.assertEqual(sample.telemetry["altitude_m"], 2)
 
+    def test_android_display_recording_keeps_its_non_camera_source_label(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "android-screen.mp4"
+            recorder = LocalMediaRecorder(fps=1, resolution=(160, 96))
+            recorder.start(path, source="ANDROID_SCREEN")
+            recorder.write(np.zeros((96, 160, 3), np.uint8),
+                           {"visual_diagnostic": {"physical_telemetry": False,
+                                                   "source": "ANDROID_SCREEN"}}, 0)
+            recorder.stop()
+            manifest = json.loads(path.with_suffix(".telemetry.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["source"], "ANDROID_SCREEN")
+            self.assertFalse(manifest["frames"][0]["telemetry"]["visual_diagnostic"]["physical_telemetry"])
+
     def test_pcap_extracted_jpegs_replay_with_capture_timestamps(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -161,7 +174,7 @@ class LocalMediaTests(unittest.TestCase):
         worker.set_enabled(True)
         try:
             frame = np.full((16, 16, 3), 42, np.uint8)
-            for source in ("T6_VIDEO", "WEBCAM"):
+            for source in ("T6_VIDEO", "WEBCAM", "ANDROID_SCREEN"):
                 sequence = worker.submit(frame, source)
                 deadline = time.monotonic() + 2
                 while time.monotonic() < deadline:

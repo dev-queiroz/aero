@@ -1,4 +1,4 @@
-"""Local CPU detection and temporal tracking for simulated/recorded frames only."""
+"""Local CPU detection/tracking for simulated and explicitly selected local frames."""
 
 import time
 from collections import deque
@@ -76,8 +76,8 @@ class PerceptionPipeline:
         self.selected_track_id = track_id
 
     def process(self, frame, source="RECORDED"):
-        if source not in ("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM"):
-            raise ValueError("AI pipeline accepts simulated, recorded, guarded T6, or local webcam frames only")
+        if source not in ("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM", "ANDROID_SCREEN"):
+            raise ValueError("AI pipeline accepts simulated, recorded, T6, webcam, or Android screen frames only")
         start = time.perf_counter()
         raw = self.detector.detect(frame) if self.detector is not None else []
         tracked = self.tracker.update(raw)

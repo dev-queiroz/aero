@@ -23,7 +23,7 @@ import numpy as np
 from aero_perception import PerceptionPipeline
 
 
-SOURCES = frozenset(("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM"))
+SOURCES = frozenset(("SIMULATED", "RECORDED", "T6_VIDEO", "WEBCAM", "ANDROID_SCREEN"))
 
 
 def render_synthetic_front(position, framing_offset=0.0, resolution=(320, 180)):
@@ -49,7 +49,7 @@ def render_synthetic_front(position, framing_offset=0.0, resolution=(320, 180)):
 
 def _source(value: str) -> str:
     if value not in SOURCES:
-        raise ValueError("media source must be SIMULATED, RECORDED, T6_VIDEO, or WEBCAM")
+        raise ValueError("media source must be SIMULATED, RECORDED, T6_VIDEO, WEBCAM, or ANDROID_SCREEN")
     return value
 
 

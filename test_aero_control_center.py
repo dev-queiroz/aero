@@ -40,6 +40,34 @@ class ControlCenterIntegrationTests(unittest.TestCase):
         self.assertFalse(app.perception.enabled)
         self.assertFalse(app.perception.model_loaded)
 
+    def test_android_screen_source_requires_explicit_confirmation_and_is_labeled(self):
+        app = self.app
+        with patch("aero_control_center.simpledialog.askstring", return_value="usb-serial"), \
+             patch("aero_control_center.messagebox.askyesno", return_value=True), \
+             patch("aero_control_center.shutil.which", return_value="/usr/bin/adb"), \
+             patch("aero_control_center.AndroidAdbScreenSource") as source_factory:
+            app.open_android_screen()
+        source_factory.assert_called_once_with("usb-serial", adb_path="/usr/bin/adb")
+        source_factory.return_value.start.assert_called_once_with()
+        self.assertEqual(app.live_frame_source, "ANDROID_SCREEN")
+        self.assertIn("CAPTURA DE TELA", app.media_status.cget("text"))
+        self.assertIn("LEITURA DE TELA", app.connection.cget("text"))
+
+    def test_android_screen_source_is_not_started_without_user_confirmation(self):
+        with patch("aero_control_center.simpledialog.askstring", return_value="usb-serial"), \
+             patch("aero_control_center.messagebox.askyesno", return_value=False), \
+             patch("aero_control_center.AndroidAdbScreenSource") as source_factory:
+            self.app.open_android_screen()
+        source_factory.assert_not_called()
+        self.assertIsNone(self.app.android_screen_source)
+
+    def test_close_cancels_pending_gui_tick(self):
+        app = self.app
+        tick_id = app._tick_after_id
+        with patch.object(app.root, "after_cancel", wraps=app.root.after_cancel) as cancel:
+            app.close()
+        cancel.assert_called_once_with(tick_id)
+
     def tearDown(self):
         if hasattr(self, "app"):
             self.app.close()
