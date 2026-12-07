@@ -90,6 +90,16 @@ class ControlCenterIntegrationTests(unittest.TestCase):
         self.assertEqual(app.recorder.fps, 30)
         self.assertEqual(app.runtime.mode, "SIMULATION")
 
+    def test_minimum_window_keeps_media_visible_and_controls_scrollable(self):
+        self.root.geometry("1220x780")
+        self.root.update()
+        self.assertTrue(self.app.playback_button.winfo_ismapped())
+        start, end = self.app.right_canvas.yview()
+        self.assertLess(end, 1.0)
+        self.app.right_canvas.yview_moveto(1.0)
+        self.root.update()
+        self.assertEqual(self.app.right_canvas.yview()[1], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

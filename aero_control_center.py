@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from aero_control import ControlRuntime
-from aero_media import AsyncMediaRecorder, AsyncPerception, LocalPlayback
+from aero_media import AsyncMediaRecorder, AsyncPerception, LocalPlayback, render_synthetic_front
 from aero_mission import MODES
 from aero_scene import SceneView, WaypointEditor
 from aero_simulation import Obstacle, SimConfig, SimState
@@ -126,7 +126,7 @@ class AeroControlCenter:
         header = ttk.Frame(self.root, padding=(18, 12), style="TFrame")
         header.pack(fill="x")
         ttk.Label(header, text="AERO", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text="CONTROL CENTER   /   FLIGHT SYSTEMS", foreground=MUTED,
+        ttk.Label(header, text="CONTROL CENTER", foreground=MUTED,
                   background=BG, font=("DejaVu Sans", 10, "bold")).pack(side="left", padx=18)
         self.mode_badge = tk.Label(header, text="●  SIMULAÇÃO LOCAL · MOTORES BLOQUEADOS", bg="#12352e",
                                    fg=GREEN, padx=13, pady=7, font=("DejaVu Sans", 9, "bold"))
@@ -145,13 +145,13 @@ class AeroControlCenter:
         body.columnconfigure(0, weight=7, minsize=620)
         body.columnconfigure(1, weight=4, minsize=400)
         body.rowconfigure(0, weight=6)
-        body.rowconfigure(1, weight=3)
+        body.rowconfigure(1, weight=3, minsize=210)
 
         scene_tabs = ttk.Notebook(body)
         scene_tabs.grid(row=0, column=0, sticky="nsew", padx=(0, 9), pady=(0, 9))
         scene_panel = self._panel(scene_tabs, "Ambiente 3D · coordenadas locais XYZ")
         scene_tabs.add(scene_panel, text="AMBIENTE 3D")
-        self.scene = tk.Canvas(scene_panel, bg="#0a111b", highlightthickness=0, height=430)
+        self.scene = tk.Canvas(scene_panel, bg="#0a111b", highlightthickness=0, height=300)
         self.scene.pack(fill="both", expand=True)
         self.scene.bind("<Button-1>", self._scene_add_waypoint)
         self.scene.bind("<MouseWheel>", self._scene_zoom)
@@ -182,8 +182,18 @@ class AeroControlCenter:
         self.scene_tabs = scene_tabs
         self.scene_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.root.after_idle(self._draw_graphs))
 
-        right = ttk.Frame(body, style="TFrame")
-        right.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        right_shell = ttk.Frame(body, style="TFrame")
+        right_shell.grid(row=0, column=1, rowspan=2, sticky="nsew")
+        right_canvas = tk.Canvas(right_shell, bg=BG, highlightthickness=0)
+        right_scroll = ttk.Scrollbar(right_shell, orient="vertical", command=right_canvas.yview)
+        right_canvas.configure(yscrollcommand=right_scroll.set)
+        right_canvas.pack(side="left", fill="both", expand=True)
+        right_scroll.pack(side="right", fill="y")
+        right = ttk.Frame(right_canvas, style="TFrame")
+        right_window = right_canvas.create_window((0, 0), window=right, anchor="nw")
+        right.bind("<Configure>", lambda _event: right_canvas.configure(scrollregion=right_canvas.bbox("all")))
+        right_canvas.bind("<Configure>", lambda event: right_canvas.itemconfigure(right_window, width=event.width))
+        self.right_canvas = right_canvas
         right.columnconfigure(0, weight=1)
         right.rowconfigure(0, weight=3)
         right.rowconfigure(1, weight=4)
@@ -309,7 +319,7 @@ class AeroControlCenter:
             frame.grid(row=0, column=col, sticky="nsew", padx=4)
             tk.Label(frame, text=title, bg="#0a111b", fg=CYAN,
                      font=("DejaVu Sans", 8, "bold")).pack(anchor="w", padx=8, pady=5)
-            canvas = tk.Canvas(frame, bg="#0a111b", height=156, highlightthickness=0)
+            canvas = tk.Canvas(frame, bg="#0a111b", height=110, highlightthickness=0)
             canvas.pack(fill="both", expand=True)
             self.camera_canvases.append(canvas)
         playback_controls = ttk.Frame(media_panel, style="Panel.TFrame")
@@ -663,11 +673,13 @@ class AeroControlCenter:
         else:
             state = self.runtime.last_state
             position = state.position if state else tuple(self.runtime.simulator.position)
-            frame = self._synthetic_front(position, *self.recorder.resolution)
             telemetry = state if state else {}
         timestamp = time.monotonic() - self.recording_started_wall
         try:
-            self.recorder.write(frame, telemetry, timestamp)
+            if self.recorded_video and self.recorded_frame is not None:
+                self.recorder.write(frame, telemetry, timestamp)
+            else:
+                self.recorder.write_synthetic(position, self.framing_offset, telemetry, timestamp)
         except (RuntimeError, ValueError) as exc:
             self._log(f"Falha da gravação local: {exc}")
             try:
@@ -745,21 +757,7 @@ class AeroControlCenter:
         self.metric_history.clear()
 
     def _synthetic_front(self, position, width=320, height=180):
-        front = np.zeros((height, width, 3), dtype=np.uint8)
-        horizon = int(height * (.47 + max(-.13, min(.13, position[2] * .02))))
-        front[:horizon] = (44, 38, 29)
-        front[horizon:] = (29, 43, 35)
-        cv2.line(front, (0, horizon), (width - 1, horizon), (125, 151, 148), max(1, width // 320))
-        for i in range(-8, 9):
-            x = width // 2 + i * width // 10 - int(position[0] * width / 100) % max(1, width // 10)
-            cv2.line(front, (width // 2, horizon), (x, height - 1), (67, 92, 86), max(1, width // 640))
-        optical_x = max(width // 4, min(width * 3 // 4, width // 2 + int(self.framing_offset * width / 8)))
-        cv2.drawMarker(front, (optical_x, horizon), (86, 221, 236), cv2.MARKER_CROSS,
-                       max(12, width // 20), max(1, width // 640))
-        cv2.putText(front, "SINTETICO / CAM FRONTAL", (width // 40, height // 10),
-                    cv2.FONT_HERSHEY_SIMPLEX, max(.4, width / 760), (211, 229, 238),
-                    max(1, width // 640), cv2.LINE_AA)
-        return front
+        return render_synthetic_front(position, self.framing_offset, (width, height))
 
     def _camera_frames(self):
         state = self.runtime.last_state
@@ -1039,7 +1037,7 @@ class AeroControlCenter:
                 self._log(f"Falha ao fechar gravação: {exc}")
         if self.recorded_video:
             self.recorded_video.close()
-        self.perception.close()
+        self.perception.close(wait=True)
         self.runtime.cancel_event.set()
         self.root.destroy()
 

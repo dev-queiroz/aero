@@ -25,6 +25,27 @@ from aero_perception import PerceptionPipeline
 SOURCES = frozenset(("SIMULATED", "RECORDED"))
 
 
+def render_synthetic_front(position, framing_offset=0.0, resolution=(320, 180)):
+    """Render synthetic camera geometry at the requested native resolution."""
+    width, height = resolution
+    front = np.zeros((height, width, 3), dtype=np.uint8)
+    horizon = int(height * (.47 + max(-.13, min(.13, position[2] * .02))))
+    front[:horizon] = (44, 38, 29)
+    front[horizon:] = (29, 43, 35)
+    cv2.line(front, (0, horizon), (width - 1, horizon), (125, 151, 148), max(1, width // 320))
+    for i in range(-8, 9):
+        x = width // 2 + i * width // 10 - int(position[0] * width / 100) % max(1, width // 10)
+        cv2.line(front, (width // 2, horizon), (x, height - 1), (67, 92, 86), max(1, width // 640))
+    optical_x = max(width // 4, min(width * 3 // 4,
+                                    width // 2 + int(framing_offset * width / 8)))
+    cv2.drawMarker(front, (optical_x, horizon), (86, 221, 236), cv2.MARKER_CROSS,
+                   max(12, width // 20), max(1, width // 640))
+    cv2.putText(front, "SINTETICO / CAM FRONTAL", (width // 40, height // 10),
+                cv2.FONT_HERSHEY_SIMPLEX, max(.4, width / 760), (211, 229, 238),
+                max(1, width // 640), cv2.LINE_AA)
+    return front
+
+
 def _source(value: str) -> str:
     if value not in SOURCES:
         raise ValueError("media source must be SIMULATED or RECORDED")
@@ -275,6 +296,10 @@ class AsyncMediaRecorder:
     def frames(self):
         return self._recorder.frames
 
+    @property
+    def path(self):
+        return self._recorder.path
+
     def start(self, path, source="SIMULATED"):
         if self.active:
             raise RuntimeError("recording is already active")
@@ -290,7 +315,12 @@ class AsyncMediaRecorder:
                     break
                 try:
                     if self._error is None:
-                        self._recorder.write(*item)
+                        if item[0] == "synthetic":
+                            _, position, framing_offset, telemetry, timestamp_s = item
+                            frame = render_synthetic_front(position, framing_offset, self.resolution)
+                        else:
+                            _, frame, telemetry, timestamp_s = item
+                        self._recorder.write(frame, telemetry, timestamp_s)
                 except Exception as exc:
                     self._error = exc
             self._recorder.stop()
@@ -304,7 +334,21 @@ class AsyncMediaRecorder:
             raise RuntimeError("recording is not active")
         if self._error is not None:
             raise RuntimeError("local video encoding failed") from self._error
-        item = (_frame(frame).copy(), telemetry, timestamp_s)
+        item = ("frame", _frame(frame).copy(), telemetry, timestamp_s)
+        self._enqueue(item)
+
+    def write_synthetic(self, position, framing_offset=0.0, telemetry=None, timestamp_s=None):
+        if not self.active:
+            raise RuntimeError("recording is not active")
+        if self._error is not None:
+            raise RuntimeError("local video encoding failed") from self._error
+        if (len(position) != 3 or not all(math.isfinite(float(v)) for v in position)
+                or not math.isfinite(float(framing_offset))):
+            raise ValueError("synthetic camera pose must be finite")
+        self._enqueue(("synthetic", tuple(float(v) for v in position), float(framing_offset),
+                       telemetry, timestamp_s))
+
+    def _enqueue(self, item):
         try:
             self._inputs.put_nowait(item)
         except queue.Full:

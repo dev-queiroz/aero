@@ -19,6 +19,8 @@ O ambiente 3D aceita clique para inserir waypoint, rolagem para zoom e arraste c
 
 Gravações sintéticas usam 640×360 e 24 FPS por padrão, configuráveis no painel. Cada MP4 tem um `.telemetry.json` com timestamps e telemetria por quadro. Arquivos locais podem ser reproduzidos com pausa e busca; vídeos sem manifesto são identificados como sem telemetria. Gravações, screenshots e histórico são escritos em `resultados/`, ignorado pelo Git. Exportações de missão são JSON.
 
+Em janelas menores, a coluna direita possui rolagem. Para medir taxa real de quadros, CPU e RAM de uma gravação local no Linux/X11, use `DISPLAY=:1 python aero_ui_benchmark.py --duration 6 --fps 30 --width 1280 --height 720`. O FPS do arquivo MP4 é nominal; consulte `observed_fps` e os intervalos dos timestamps no relatório JSON para a cadência observada.
+
 ## Visão, modelos e dados
 
 YOLOX local é opcional, CPU-only e gratuito. Obtenha explicitamente com `python baixar_modelo_objetos.py`; o download valida SHA-256 e armazena pesos locais não versionados. Veja licenças e limitações em [MODELOS.md](MODELOS.md). A odometria monocular em `aero_visual_odometry.py` estima movimento relativo/direção, não posição absoluta ou escala métrica. Procedência e licença do vídeo TUM usado nesta sessão estão em [DATASETS.md](DATASETS.md). As avaliações quantitativas estão em [VO_EVALUATION.md](VO_EVALUATION.md) e [DETECTION_EVALUATION.md](DETECTION_EVALUATION.md). O detector é executado em uma thread de CPU separada, com descarte de quadros obsoletos.

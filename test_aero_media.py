@@ -130,6 +130,18 @@ class LocalMediaTests(unittest.TestCase):
                 self.assertEqual(playback.frame_count, 5)
                 self.assertEqual([playback.read().telemetry["frame"] for _ in range(5)], list(range(5)))
 
+    def test_async_synthetic_renderer_uses_native_output_resolution(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "synthetic.mp4"
+            recorder = AsyncMediaRecorder(fps=30, resolution=(640, 360))
+            recorder.start(path, "SIMULATED")
+            recorder.write_synthetic((1.0, 0.0, 1.5), telemetry={"source": "SIMULATED"}, timestamp_s=0)
+            recorder.stop()
+            with LocalPlayback(path) as playback:
+                sample = playback.read()
+                self.assertEqual(sample.frame.shape[:2], (360, 640))
+                self.assertEqual(sample.telemetry["source"], "SIMULATED")
+
 
 if __name__ == "__main__":
     unittest.main()
