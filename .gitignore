@@ -4,6 +4,8 @@ __pycache__/
 /modelos/
 /referencias/
 /resultados/
+/lab-usb/.gradle/
+/lab-usb/build/
 /aero-rede.local.json
 /studio-lentes.json
 /AERO.md

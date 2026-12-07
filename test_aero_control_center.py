@@ -4,7 +4,7 @@ import tempfile
 import tkinter as tk
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aero_control_center import AeroControlCenter
 from aero_media import LocalPlayback
@@ -40,26 +40,37 @@ class ControlCenterIntegrationTests(unittest.TestCase):
         self.assertFalse(app.perception.enabled)
         self.assertFalse(app.perception.model_loaded)
 
-    def test_android_screen_source_requires_explicit_confirmation_and_is_labeled(self):
+    def test_android_udp_video_source_requires_explicit_confirmation_and_is_labeled(self):
         app = self.app
         with patch("aero_control_center.simpledialog.askstring", return_value="usb-serial"), \
              patch("aero_control_center.messagebox.askyesno", return_value=True), \
              patch("aero_control_center.shutil.which", return_value="/usr/bin/adb"), \
-             patch("aero_control_center.AndroidAdbScreenSource") as source_factory:
-            app.open_android_screen()
-        source_factory.assert_called_once_with("usb-serial", adb_path="/usr/bin/adb")
+             patch("aero_control_center.AndroidT6ControlCenterAdapter") as source_factory:
+            app.open_android_t6_video()
+        source_factory.assert_called_once()
+        self.assertEqual(source_factory.call_args.args[:2], ("usb-serial", "/usr/bin/adb"))
         source_factory.return_value.start.assert_called_once_with()
-        self.assertEqual(app.live_frame_source, "ANDROID_SCREEN")
-        self.assertIn("CAPTURA DE TELA", app.media_status.cget("text"))
-        self.assertIn("LEITURA DE TELA", app.connection.cget("text"))
+        self.assertEqual(app.live_frame_source, "T6_ANDROID_USB")
+        self.assertIn("UDP/8080", app.media_status.cget("text"))
+        self.assertIn("SOMENTE VÍDEO", app.connection.cget("text"))
 
-    def test_android_screen_source_is_not_started_without_user_confirmation(self):
+    def test_android_udp_video_source_does_not_start_without_confirmation(self):
         with patch("aero_control_center.simpledialog.askstring", return_value="usb-serial"), \
              patch("aero_control_center.messagebox.askyesno", return_value=False), \
-             patch("aero_control_center.AndroidAdbScreenSource") as source_factory:
-            self.app.open_android_screen()
+             patch("aero_control_center.AndroidT6ControlCenterAdapter") as source_factory:
+            self.app.open_android_t6_video()
         source_factory.assert_not_called()
-        self.assertIsNone(self.app.android_screen_source)
+        self.assertIsNone(self.app.android_t6_video)
+
+    def test_android_video_switch_uses_current_real_frame_profile(self):
+        import numpy as np
+        from types import SimpleNamespace
+        app = self.app
+        source = SimpleNamespace(running=True, request_camera=Mock(), close=Mock())
+        app.android_t6_video = source
+        app.live_frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        app.switch_t6_camera()
+        source.request_camera.assert_called_once_with((640, 480))
 
     def test_close_cancels_pending_gui_tick(self):
         app = self.app

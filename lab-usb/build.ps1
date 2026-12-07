@@ -25,7 +25,8 @@ for i in (1, 2):
     if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar imagens sinteticas.' }
 }
 finally { Pop-Location }
-$sources = @(Get-ChildItem $PSScriptRoot -Filter '*.java' | ForEach-Object FullName)
+$sources = @(Get-ChildItem $PSScriptRoot -Recurse -Filter '*.java' |
+             ForEach-Object FullName)
 Native javac --release 11 -encoding UTF-8 -classpath $sdk.FullName -d $classes @sources
 Native java -cp $classes local.aero.labusb.UdpPacketTest
 $compiled = @(Get-ChildItem $classes -Recurse -Filter '*.class' |

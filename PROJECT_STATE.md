@@ -1,7 +1,20 @@
 # Estado do projeto AERO
 
 Atualizado: 2026-12-07
-Base da Fase 03: commit `c585529` em `main`. A seção da Fase 02 abaixo preserva o histórico anterior.
+Base desta sessão: commit `1a426af` em `main`. As seções das fases anteriores preservam o histórico.
+
+## Fase 07 — vídeo real do T6 por Android USB (2026-12-07)
+
+- A aprovação foi apenas para vídeo/visão; as quatro hélices estavam removidas. Nenhum comando de voo, motor, firmware, roteador, regra de firewall ou configuração de rede do host foi alterado. Ethernet continuou conectada.
+- O caminho Android Wi-Fi do T6 → UDP/8080 → auxiliar Android → ADB reverse USB → listener Linux em `127.0.0.1` → AERO Control Center funcionou em rajadas. O relay é opt-in, limita os pedidos a `Bv`, `By`, `Bw`, fixa origem/destino do vídeo no endpoint T6:8080 e não inclui UDP/8090. O Android seleciona a rede Wi-Fi por socket, sem trocar sua rota global.
+- Foi recebido e decodificado vídeo JPEG real no Linux: câmera de 640×480 e câmera inferior de 240×320 (quadro OpenCV H×W=320×240). Em uma rajada curta anterior de cinco quadros, FPS de chegada foi 17,1–25,8 e P95 do intervalo 70,1–72,6 ms; não é taxa sustentada. Após corrigir `Bv` duplicado, um teste de sete quadros mostrou troca de 240×320 para 640×480; no quadro após troca, FPS instantâneo 10,4 e P95 329 ms. Outra tentativa não recebeu quadros; a inicialização e continuidade são intermitentes.
+- O Control Center consumiu quadros do adaptador Android e gravou MP4s decodificáveis com manifesto `T6_ANDROID_USB` (um arquivo de 22 quadros a 15 FPS nominais; após corrigir `Bv` duplicado, outro de 10 quadros em resolução 240×320, taxa nominal 5,24 FPS durante a alternância). A janela confirmou 640×480 → pedido `By` → 240×320. O quadro ficou obsoleto logo depois da troca; vídeo contínuo sustentado ainda não foi demonstrado. A captura local `resultados/control-center/t6-real-android-usb.png` (ignorada pelo Git) registra a UI e o estado pós-troca, não comprova continuidade sozinha.
+- Visão local sobre um quadro real de 640×480: YOLOX CPU carregado; zero detecções; latência de uma inferência 88,3 ms. Isso não estima precisão (não havia caixas anotadas). O detector ArUco/AprilTag não achou marcador. Em dois quadros próximos da câmera inferior, Lucas–Kanade teve 300 pontos iniciais, 0 inliers e rejeitou o movimento; odometria adaptativa rejeitou por `low_texture`. Não se declarou deslocamento ou escala física. Ainda falta uma sequência de movimentos manuais conhecidos e um marcador calibrado.
+- Identificado e corrigido o erro de troca de câmera no Control Center (`self.t6_frame` inexistente; agora usa o quadro atual). Corrigida também a troca de intents para `BridgeActivity.onNewIntent`, reconexão inicial com janela maior, encerramento limpo do TCP e propriedade explícita de `PhotoImage` pelo root Tk.
+- Testes específicos Linux/X11 após as correções: **26 passaram**; regressão completa `DISPLAY=:1 ./.aero-venv/bin/python -m unittest discover -q` — **143 passaram**. Compilação offline e instalação do APK via ADB (`assembleDebug`, sucesso); `javac`/teste do codec UDP Android passou. Evidências e vídeos ficam em `resultados/`, ignorados pelo Git.
+- Pendências prioritárias: (1) repetição controlada de inicialização para medir taxa sustentada e latência fim a fim; (2) validar alternância de perfil pelo Control Center e atribuir fisicamente qual lente é frontal/inferior; (3) captar par com deslocamento manual conhecido, câmera estável e marcador com tamanho medido; (4) teste em Windows segue opcional, pois o caminho Android/Linux já entregou vídeo.
+
+O relato inicial abaixo, no qual se registrava apenas captura de tela Android e nenhum quadro T6, é um histórico anterior à ponte UDP e foi supersedido por esta validação.
 
 ## Validação física assistida por Android — bancada 2026-12-07
 

@@ -27,7 +27,7 @@ from aero_visual_odometry import CameraCalibration, VisualOdometry
 from aero_studio_adapter import StudioT6VideoAdapter
 from aero_calibration import CalibrationAssistant
 from aero_camera_source import WebcamFrameSource
-from aero_android_screen import AndroidAdbScreenSource
+from aero_android_udp_bridge import AndroidT6ControlCenterAdapter
 from aero_camera_degradation import CameraChannelSimulator, CameraDegradation
 from aero_visual_navigation import IncrementalVisualMapper, VisualAssistAdvisor
 
@@ -99,7 +99,7 @@ class AeroControlCenter:
         self.recorded_video = None
         self.studio_video = None
         self.webcam_source = None
-        self.android_screen_source = None
+        self.android_t6_video = None
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -278,8 +278,8 @@ class AeroControlCenter:
                    command=self.switch_t6_camera).pack(fill="x", pady=(4, 0))
         ttk.Button(telemetry, text="Abrir webcam local selecionada",
                    command=self.open_webcam).pack(fill="x", pady=(4, 0))
-        ttk.Button(telemetry, text="Abrir tela WiFi_CAM via Android USB · somente visualização",
-                   command=self.open_android_screen).pack(fill="x", pady=(4, 0))
+        ttk.Button(telemetry, text="Vídeo real T6 via Android USB · UDP 8080",
+                   command=self.open_android_t6_video).pack(fill="x", pady=(4, 0))
         ttk.Button(telemetry, text="Assistente de calibração visual",
                    command=self.open_calibration_assistant).pack(fill="x", pady=(4, 0))
         tracking_row = ttk.Frame(telemetry, style="Panel.TFrame")
@@ -734,11 +734,10 @@ class AeroControlCenter:
             try:
                 media_source = (self.live_frame_source if self.live_frame is not None else
                                 "RECORDED" if self.recorded_video else "SIMULATED")
-                if (self.live_frame_source in ("T6_VIDEO", "WEBCAM", "ANDROID_SCREEN") and
+                if (self.live_frame_source in ("T6_VIDEO", "WEBCAM", "T6_ANDROID_USB") and
                         isinstance(self.live_frame, np.ndarray)):
                     height, width = self.live_frame.shape[:2]
-                    fallback_fps = (1 if self.live_frame_source == "ANDROID_SCREEN" else
-                                    22 if width == 640 else 15)
+                    fallback_fps = 22 if width == 640 else 15
                     fps = self.live_frame_fps or fallback_fps
                     fps = max(1, min(120, float(fps)))
                     self.recorder = AsyncMediaRecorder(fps, (width - width % 2, height - height % 2))
@@ -822,63 +821,6 @@ class AeroControlCenter:
             return
         self.root.after(max(1, round(1000 / self.recorder.fps)), self._record_frame)
 
-    def _stop_android_screen(self):
-        if self.android_screen_source:
-            self.android_screen_source.close(wait=False)
-            self.android_screen_source = None
-
-    def open_android_screen(self):
-        serial = simpledialog.askstring(
-            "Android USB · visualização",
-            "Informe o serial do Android exibido por `adb devices`. O AERO só captura a tela;\n"
-            "abra manualmente o preview do WiFi_CAM e não toque em controles de voo:",
-            parent=self.root)
-        if not serial:
-            return
-        if not messagebox.askyesno(
-                "Captura visual somente leitura",
-                "Confirme que o WiFi_CAM está mostrando apenas a visualização e que as quatro hélices estão removidas.\n\n"
-                "O AERO executará apenas `adb exec-out screencap -p`; isso captura a tela Android, não o fluxo bruto da câmera.\n"
-                "Nenhum toque, comando ao drone ou alteração de rede será enviado.", parent=self.root):
-            return
-        adb_path = shutil.which("adb")
-        if adb_path is None:
-            adb_path = filedialog.askopenfilename(
-                title="Selecionar o executável adb",
-                filetypes=(("ADB", "adb"), ("Todos", "*")))
-            if not adb_path:
-                return
-        try:
-            if self.studio_video:
-                self.studio_video.close()
-                self.studio_video = None
-            if self.webcam_source:
-                self.webcam_source.close()
-                self.webcam_source = None
-            self._stop_android_screen()
-            if self.recorded_video:
-                self.recorded_video.close()
-                self.recorded_video = None
-            self.android_screen_source = AndroidAdbScreenSource(serial, adb_path=adb_path)
-            self.android_screen_source.start()
-            self.live_frame = None
-            self.live_frame_source = "ANDROID_SCREEN"
-            self.live_frame_arrival = None
-            self.live_frame_source_timestamp = None
-            self.live_frame_fps = None
-            self.live_frame_gap_p95_ms = None
-            self.live_camera_id = "android_wifi_cam_screen"
-            self.media_status.configure(text="ANDROID USB · CAPTURA DE TELA", fg=AMBER)
-            self.connection.configure(text="● ADB USB · LEITURA DE TELA", fg=AMBER)
-            self.telemetry_heading.configure(text="WIFI_CAM NA TELA · SEM TELEMETRIA FÍSICA")
-            self.camera_sim_label.configure(text="ANDROID USB · TELA DO WIFI_CAM, NÃO É FLUXO BRUTO DE CÂMERA")
-            self._log("Captura de tela Android iniciada por ADB USB. Fonte opt-in somente leitura; sem telemetria física.")
-        except (OSError, RuntimeError, ValueError) as exc:
-            if self.android_screen_source:
-                self.android_screen_source.close(wait=False)
-                self.android_screen_source = None
-            messagebox.showerror("Android ADB indisponível", str(exc))
-
     def open_recorded_video(self):
         path = filedialog.askopenfilename(title="Abrir arquivo gravado", filetypes=(
             ("Vídeo", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")))
@@ -890,7 +832,7 @@ class AeroControlCenter:
         if self.webcam_source:
             self.webcam_source.close()
             self.webcam_source = None
-        self._stop_android_screen()
+        self._stop_android_t6_video()
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -919,7 +861,7 @@ class AeroControlCenter:
                                     fg=AMBER)
         self.telemetry_heading.configure(text=("TELEMETRIA GRAVADA · SIMULADA" if capture.source == "SIMULATED"
                                                else "VÍDEO T6 · SEM TELEMETRIA FÍSICA" if capture.source == "T6_VIDEO"
-                                               else "CAPTURA DE TELA ANDROID · SEM TELEMETRIA FÍSICA" if capture.source == "ANDROID_SCREEN"
+                                               else "GRAVAÇÃO LEGADA ANDROID · SEM TELEMETRIA FÍSICA" if capture.source == "ANDROID_SCREEN"
                                                else "TELEMETRIA GRAVADA · ARQUIVO" if capture.source == "RECORDED"
                                                else "TELEMETRIA SINTÉTICA · SEM SINCRONIA"))
         self._log(f"Mídia local aberta para análise offline: {Path(path).name}")
@@ -934,7 +876,7 @@ class AeroControlCenter:
         if self.webcam_source:
             self.webcam_source.close()
             self.webcam_source = None
-        self._stop_android_screen()
+        self._stop_android_t6_video()
         self.live_frame = None
         self.live_frame_source = None
         self.live_frame_arrival = None
@@ -982,7 +924,7 @@ class AeroControlCenter:
                 "a porta de controle 8090 permanece bloqueada. Nenhum motor será acionado."):
             return
         try:
-            self._stop_android_screen()
+            self._stop_android_t6_video()
             if self.studio_video:
                 self.studio_video.close()
                 self.studio_video = None
@@ -1003,15 +945,87 @@ class AeroControlCenter:
         except (OSError, RuntimeError, ValueError) as exc:
             messagebox.showerror("Receptor T6 indisponível", str(exc))
 
-    def switch_t6_camera(self):
-        if not self.studio_video or not self.studio_video.running:
-            messagebox.showinfo("Câmera T6 indisponível", "Inicie primeiro o receptor guardado do AERO Studio.")
+    def _stop_android_t6_video(self):
+        if self.android_t6_video:
+            self.android_t6_video.close(wait=False)
+            self.android_t6_video = None
+
+    def open_android_t6_video(self):
+        adb_path = shutil.which("adb")
+        if adb_path is None:
+            candidate = Path.home() / "Android" / "Sdk" / "platform-tools" / "adb"
+            adb_path = str(candidate) if candidate.is_file() else None
+        if adb_path is None:
+            adb_path = filedialog.askopenfilename(
+                title="Selecionar executável ADB",
+                filetypes=(("ADB", "adb"), ("Todos", "*")))
+            if not adb_path:
+                return
+        discovered = ""
+        try:
+            devices = __import__("subprocess").run(
+                [adb_path, "devices"], capture_output=True, text=True, timeout=5, check=False).stdout
+            candidates = [line.split()[0] for line in devices.splitlines()[1:]
+                          if len(line.split()) >= 2 and line.split()[1] == "device"]
+            if len(candidates) == 1:
+                discovered = candidates[0]
+        except (OSError, __import__("subprocess").TimeoutExpired):
+            pass
+        serial = simpledialog.askstring(
+            "Vídeo T6 via Android USB",
+            "Serial do Android em `adb devices` (o Android deve estar conectado ao Wi-Fi do T6):",
+            initialvalue=discovered, parent=self.root)
+        if not serial:
             return
-        current = (self.t6_frame.shape[1], self.t6_frame.shape[0]) if self.t6_frame is not None else None
+        if not messagebox.askyesno(
+                "Relay de vídeo UDP/8080",
+                "Confirme: quatro hélices removidas; Android no Wi-Fi do T6.\n\n"
+                "O app auxiliar encaminhará somente Bv/By/Bw e datagramas recebidos de T6:8080, "
+                "por ADB reverse USB em loopback. UDP/8090 e comandos de voo não existem nesta ponte.\n"
+                "Ethernet do Linux não será modificada.", parent=self.root):
+            return
+        try:
+            if self.studio_video:
+                self.studio_video.close()
+                self.studio_video = None
+            if self.webcam_source:
+                self.webcam_source.close()
+                self.webcam_source = None
+            self._stop_android_t6_video()
+            if self.recorded_video:
+                self.recorded_video.close()
+                self.recorded_video = None
+            log_path = (Path(__file__).parent / "resultados" / "studio" /
+                        "android-usb-t6-video.jsonl")
+            self.android_t6_video = AndroidT6ControlCenterAdapter(
+                serial.strip(), adb_path, str(log_path))
+            self.android_t6_video.start()
+            self.live_frame = None
+            self.live_frame_source = "T6_ANDROID_USB"
+            self.live_frame_arrival = None
+            self.live_frame_source_timestamp = None
+            self.live_frame_fps = None
+            self.live_frame_gap_p95_ms = None
+            self.media_status.configure(text="T6 REAL · ANDROID USB · VÍDEO UDP/8080", fg=AMBER)
+            self.connection.configure(text="● ADB REVERSE · SOMENTE VÍDEO", fg=AMBER)
+            self.telemetry_heading.configure(text="VÍDEO REAL · SEM TELEMETRIA DE VOO")
+            self.camera_sim_label.configure(text="FONTE: T6 UDP/8080 VIA ANDROID USB · SEM CONTROLE DE MOTORES")
+            self._log("Relay de vídeo real T6 iniciado. Ethernet preservada; UDP/8090 inacessível.")
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._stop_android_t6_video()
+            messagebox.showerror("Relay Android indisponível", str(exc))
+
+    def switch_t6_camera(self):
+        source = self.android_t6_video or self.studio_video
+        if not source or not source.running:
+            messagebox.showinfo("Câmera T6 indisponível", "Inicie primeiro uma fonte de vídeo real T6.")
+            return
+        current = ((self.live_frame.shape[1], self.live_frame.shape[0])
+                   if isinstance(self.live_frame, np.ndarray) else None)
         target = (240, 320) if current == (640, 480) else (640, 480)
         try:
-            self.studio_video.request_camera(target)
-            self._log(f"Solicitada troca de perfil de vídeo T6 para {target[0]}×{target[1]} via protocolo Studio.")
+            source.request_camera(target)
+            self._log(f"Solicitada alternância da câmera T6 para alvo {target[0]}×{target[1]}.")
         except (RuntimeError, ValueError) as exc:
             messagebox.showerror("Troca de câmera indisponível", str(exc))
 
@@ -1022,7 +1036,7 @@ class AeroControlCenter:
         if device is None:
             return
         try:
-            self._stop_android_screen()
+            self._stop_android_t6_video()
             if self.studio_video:
                 self.studio_video.close()
                 self.studio_video = None
@@ -1148,6 +1162,19 @@ class AeroControlCenter:
                                        else "bottom_240x320")
             while (event := self.studio_video.poll_event()) is not None:
                 self._log(str(event))
+        if self.android_t6_video:
+            incoming = self.android_t6_video.poll_frame()
+            if incoming is not None:
+                self.live_frame = incoming[0]
+                self.live_frame_sequence += 1
+                self.live_frame_arrival = time.monotonic()
+                self.live_frame_source_timestamp = incoming[1]
+                self.live_frame_fps = incoming[2]
+                self.live_frame_gap_p95_ms = incoming[3]
+                self.live_camera_id = ("t6_android_front" if self.live_frame.shape[1] == 640
+                                       else "t6_android_bottom")
+            while (event := self.android_t6_video.poll_event()) is not None:
+                self._log(str(event))
         if self.webcam_source:
             incoming = self.webcam_source.poll()
             if incoming is not None:
@@ -1160,24 +1187,6 @@ class AeroControlCenter:
                 self.live_camera_id = f"webcam_{self.webcam_source.device_index}"
             while (event := self.webcam_source.poll_event()) is not None:
                 self._log(str(event))
-        if self.android_screen_source:
-            incoming = self.android_screen_source.poll()
-            if incoming is not None:
-                self.live_frame = incoming[0]
-                self.live_frame_sequence += 1
-                self.live_frame_arrival = incoming[1]
-                self.live_frame_source_timestamp = incoming[1]
-                self.live_frame_fps = incoming[2]
-                self.live_frame_gap_p95_ms = incoming[3]
-                self.live_camera_id = "android_wifi_cam_screen"
-                if self.android_screen_source.capture_latency_ms is not None:
-                    self.camera_sim_label.configure(
-                        text=(f"TELA ANDROID USB · {self.live_frame.shape[1]}×{self.live_frame.shape[0]} · "
-                              f"{self.live_frame_fps or 0:.1f} capturas/s · "
-                              f"ADB+PNG {self.android_screen_source.capture_latency_ms:.0f} ms · "
-                              "não é FPS/latência da câmera"))
-            while (event := self.android_screen_source.poll_event()) is not None:
-                self._log(str(event))
         if self.live_frame_source:
             if (self.live_frame is not None and self.live_frame_arrival is not None and
                     time.monotonic() - self.live_frame_arrival <= 2.0):
@@ -1185,8 +1194,7 @@ class AeroControlCenter:
             else:
                 self.live_frame = None
                 front = np.zeros((180, 320, 3), dtype=np.uint8)
-                label = ("ANDROID USB SEM QUADRO" if self.live_frame_source == "ANDROID_SCREEN" else
-                         "T6 VIDEO SEM SINAL" if self.live_frame_source == "T6_VIDEO" else
+                label = ("T6 VIDEO SEM SINAL" if self.live_frame_source in ("T6_VIDEO", "T6_ANDROID_USB") else
                          "WEBCAM SEM SINAL")
                 cv2.putText(front, label, (26, 92), cv2.FONT_HERSHEY_SIMPLEX,
                             .75, (82, 187, 245), 2, cv2.LINE_AA)
@@ -1606,7 +1614,8 @@ class AeroControlCenter:
             rss_mb = rss / (1024 if os.name == "posix" else 1024 * 1024)
             ram = f"{rss_mb:.0f} MB"
         self.sys_label.configure(text=f"CPU {cpu_percent:.0f}% · RAM {ram}")
-        self.camera_photos = [ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)))
+        self.camera_photos = [ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB)),
+                                                 master=self.root)
                               for image in (front, bottom)]
         for canvas, photo in zip(self.camera_canvases, self.camera_photos):
             canvas.delete("all")
@@ -1659,8 +1668,8 @@ class AeroControlCenter:
             self.studio_video.close(wait=False)
         if self.webcam_source:
             self.webcam_source.close(wait=False)
-        if self.android_screen_source:
-            self.android_screen_source.close(wait=False)
+        if self.android_t6_video:
+            self.android_t6_video.close(wait=False)
         if self.recorded_video:
             self.recorded_video.close()
         self.perception.close(wait=True)
