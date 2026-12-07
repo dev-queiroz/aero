@@ -7,6 +7,20 @@ from aero_visual_odometry import CameraCalibration, VisualOdometry
 
 
 class VisualOdometryTests(unittest.TestCase):
+    def test_singleton_knn_match_is_rejected_without_unpacking_error(self):
+        class OneDescriptor:
+            def detectAndCompute(self, frame, mask):
+                return [cv2.KeyPoint(10., 10., 1.)], np.zeros((1, 32), np.uint8)
+
+        calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 120], [0, 0, 1]]),
+                                        np.zeros((5, 1)), (320, 240))
+        estimator = VisualOdometry(calibration)
+        estimator.orb = OneDescriptor()
+        frame = np.zeros((240, 320), dtype=np.uint8)
+        result = estimator.estimate(frame, frame)
+        self.assertFalse(result.valid)
+        self.assertEqual(result.reason, "insufficient_matches")
+
     def test_blank_images_are_rejected_as_low_confidence(self):
         calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 120], [0, 0, 1]]),
                                         np.zeros((5, 1)), (320, 240))

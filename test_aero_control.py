@@ -6,7 +6,7 @@ import numpy as np
 
 from aero_control import ControlRuntime, MissionRepository, SyntheticVideoRecorder
 from aero_perception import PerceptionPipeline
-from aero_simulation import SimConfig
+from aero_simulation import Obstacle, SimConfig
 
 
 class TestDetector:
@@ -15,6 +15,24 @@ class TestDetector:
 
 
 class ControlCoreTests(unittest.TestCase):
+    def test_dynamic_obstacle_route_is_replanned_inside_simulator(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = ControlRuntime(SimConfig(dt=.02, seed=13), data_dir=folder)
+            requested = []
+
+            def obstacle_provider(time_s, current, goal):
+                requested.append((time_s, current, goal))
+                center = (.65, 0, .8) if len(requested) == 1 else (.8, -.2, .7)
+                return (Obstacle(center, .2),)
+
+            result = runtime.execute_replanned(((1.3, 0, .8),), obstacle_provider=obstacle_provider,
+                                               clearance=.1)
+            self.assertTrue(result.completed)
+            self.assertEqual(result.source, "SIMULATED")
+            self.assertGreaterEqual(result.replan_count, 1)
+            self.assertGreater(len(requested), 1)
+            self.assertTrue(all(len(path) >= 2 for path in result.planned_paths))
+
     def test_mission_persistence_and_execution_are_explicitly_simulated(self):
         with tempfile.TemporaryDirectory() as folder:
             runtime = ControlRuntime(data_dir=folder)

@@ -25,6 +25,8 @@ from aero_visual_odometry import CameraCalibration, VisualOdometry
 from aero_studio_adapter import StudioT6VideoAdapter
 from aero_calibration import CalibrationAssistant
 from aero_camera_source import WebcamFrameSource
+from aero_camera_degradation import CameraChannelSimulator, CameraDegradation
+from aero_visual_navigation import IncrementalVisualMapper, VisualAssistAdvisor
 
 try:
     import resource
@@ -58,6 +60,20 @@ class AeroControlCenter:
         calibration = CameraCalibration(np.array([[300., 0, 160], [0, 300, 90], [0, 0, 1]]),
                                         np.zeros((5, 1)), (320, 180))
         self.odometry = VisualOdometry(calibration)
+        self.visual_advisor = VisualAssistAdvisor()
+        self.visual_suggestion = None
+        self.visual_mapper = None
+        self.visual_map_points = []
+        self.visual_map_active = False
+        self.visual_map_messages = queue.Queue(maxsize=1)
+        self.camera_channel = CameraChannelSimulator(
+            "front", CameraDegradation(jpeg_quality=76, motion_blur_px=3, brightness=.82,
+                                       drop_probability=.04, latency_min_ms=35,
+                                       latency_max_ms=140), seed=config.seed)
+        self.camera_capture_time = -math.inf
+        self.camera_pending_frame = None
+        self.camera_last_frame = None
+        self.camera_stream_frame = None
         self.last_gray = None
         self.flow_confidence = 0.0
         self.framing_offset = 0.0
@@ -145,6 +161,7 @@ class AeroControlCenter:
         self.sys_label.pack(side="right", padx=14)
         ttk.Button(header, text="EMERGÊNCIA SIM", style="Danger.TButton",
                    command=self.emergency_stop).pack(side="right", padx=4)
+        ttk.Button(header, text="MAPA VISUAL", command=self.analyze_visual_video).pack(side="right", padx=4)
         ttk.Button(header, text="ASSISTÊNCIA", command=self.open_assisted_panel).pack(side="right", padx=4)
         ttk.Button(header, text="CONFIGURAR SIM", command=self.open_simulation_settings).pack(side="right", padx=4)
 
@@ -349,6 +366,17 @@ class AeroControlCenter:
         self.playback_slider.pack(side="left", fill="x", expand=True)
         self.playback_label = ttk.Label(playback_controls, text="SEM REPLAY", style="Muted.TLabel")
         self.playback_label.pack(side="left", padx=(6, 0))
+        ttk.Button(playback_controls, text="ALTERNAR CÂMERA SIM",
+                   command=self.toggle_simulated_camera).pack(side="right", padx=(5, 0))
+        ttk.Button(playback_controls, text="EXPORTAR MAPA",
+                   command=self.export_visual_map).pack(side="right", padx=(5, 0))
+        self.camera_sim_label = ttk.Label(media_panel, text="SIMULADOR DE CÂMERA T6 · frontal 640×480 · 22 FPS nominais",
+                                          style="Muted.TLabel")
+        self.camera_sim_label.pack(anchor="w", pady=(4, 0))
+        self.visual_assist_status = ttk.Label(media_panel,
+                                              text="ASSISTÊNCIA VISUAL: sugestões locais somente; sem transmissão",
+                                              style="Muted.TLabel")
+        self.visual_assist_status.pack(anchor="w", pady=(2, 0))
 
         footer = ttk.Frame(self.root, style="TFrame", padding=(14, 0, 14, 10))
         footer.configure(height=90)
@@ -1016,6 +1044,39 @@ class AeroControlCenter:
         cv2.circle(bottom, (cx, cy), 6, (89, 219, 237), -1)
         cv2.putText(bottom, "SINTETICO / CAM INFERIOR", (9, 18), cv2.FONT_HERSHEY_SIMPLEX, .42,
                     (211, 229, 238), 1, cv2.LINE_AA)
+        self.camera_stream_frame = None
+        if not self.live_frame_source and not self.recorded_video:
+            camera = self.camera_channel.camera
+            profile = self.camera_channel.profile
+            now_s = self.runtime.simulator.time_s
+            if now_s - self.camera_capture_time >= 1 / profile.fps:
+                source_frame = front if camera == "front" else bottom
+                self.camera_pending_frame = self.camera_channel.process(source_frame, now_s)
+                self.camera_capture_time = now_s
+            pending = self.camera_pending_frame
+            if pending is not None and not pending.dropped and now_s >= pending.deliver_at_s:
+                self.camera_last_frame = cv2.resize(pending.frame, (320, 180))
+                self.camera_pending_frame = None
+            if self.camera_last_frame is not None:
+                self.camera_stream_frame = self.camera_last_frame.copy()
+                if camera == "front":
+                    front = self.camera_stream_frame.copy()
+                    bottom = np.zeros((180, 320, 3), dtype=np.uint8)
+                    bottom[:] = (20, 28, 34)
+                    cv2.putText(bottom, "CANAL SERIAL INATIVO", (34, 82), cv2.FONT_HERSHEY_SIMPLEX,
+                                .6, (130, 155, 174), 1, cv2.LINE_AA)
+                    label = "SIMULADO · FRONTAL 640×480 · 22 FPS NOMINAIS"
+                else:
+                    bottom = self.camera_stream_frame.copy()
+                    front = np.zeros((180, 320, 3), dtype=np.uint8)
+                    front[:] = (20, 28, 34)
+                    cv2.putText(front, "CANAL SERIAL INATIVO", (34, 82), cv2.FONT_HERSHEY_SIMPLEX,
+                                .6, (130, 155, 174), 1, cv2.LINE_AA)
+                    label = "SIMULADO · INFERIOR 240×320 · 15 FPS NOMINAIS"
+                self.camera_sim_label.configure(text=label)
+            elif self.camera_pending_frame is not None and self.camera_pending_frame.dropped:
+                local_camera = "FRONTAL" if camera == "front" else "INFERIOR"
+                self.camera_sim_label.configure(text=f"SIMULADO · {local_camera} · QUADRO PERDIDO")
         now = time.monotonic()
         if now - self.last_perception_time >= .5:
             source = (self.live_frame_source if self.live_frame_source else
@@ -1055,12 +1116,108 @@ class AeroControlCenter:
                 cv2.rectangle(front, (x, y), (x + w, y + h), (70, 220, 150), 2)
                 cv2.putText(front, f"{item['label']} #{item['track_id']} {item['confidence']:.2f}",
                             (x, max(12, y - 3)), cv2.FONT_HERSHEY_SIMPLEX, .35, (70, 220, 150), 1)
-        gray = cv2.cvtColor(front, cv2.COLOR_BGR2GRAY)
+        vision_frame = self.camera_stream_frame if self.camera_stream_frame is not None else front
+        gray = cv2.cvtColor(vision_frame, cv2.COLOR_BGR2GRAY)
         if self.last_gray is not None:
             estimate = self.odometry.optical_flow(self.last_gray, gray)
             self.flow_confidence = estimate.confidence if estimate.valid else 0.0
+            self.visual_suggestion = self.visual_advisor.suggest(
+                estimate.displacement_px, estimate.confidence) if estimate.valid else None
+            self.visual_assist_status.configure(
+                text=(f"SUGESTÃO SOMENTE · correção px {self.visual_suggestion['correction_px']} · "
+                      f"confiança {self.visual_suggestion['confidence']:.2f} · sem transmissão"
+                      if self.visual_suggestion else "ASSISTÊNCIA VISUAL · baixa confiança · nenhuma sugestão/transmissão"),
+                foreground=CYAN if self.visual_suggestion else AMBER)
         self.last_gray = gray
         return front, bottom
+
+    def toggle_simulated_camera(self):
+        if self.live_frame_source or self.recorded_video:
+            self._log("Alternância do canal sintético bloqueada durante vídeo real ou replay")
+            return
+        target = "bottom" if self.camera_channel.camera == "front" else "front"
+        self.camera_channel.switch_camera(target)
+        self.camera_pending_frame = None
+        self.camera_last_frame = None
+        self.camera_capture_time = -math.inf
+        local_name = "FRONTAL" if target == "front" else "INFERIOR"
+        self.camera_sim_label.configure(text=f"CÂMERA {local_name} ATIVA · TRANSMISSÃO SERIAL SIMULADA")
+        self._log(f"Canal de vídeo T6 simulado: {target} · fonte SIMULATED · sem transmissão física")
+
+    @staticmethod
+    def _put_latest_message(target, value):
+        try:
+            target.put_nowait(value)
+        except queue.Full:
+            try:
+                target.get_nowait()
+            except queue.Empty:
+                pass
+            target.put_nowait(value)
+
+    def analyze_visual_video(self):
+        if self.visual_map_active:
+            self._log("Análise visual gravada já está em execução")
+            return
+        path = filedialog.askopenfilename(
+            title="Analisar vídeo gravado · mapa visual sem escala métrica",
+            filetypes=(("Vídeos", "*.mp4 *.avi *.mov *.mkv"), ("Todos", "*.*")))
+        if not path:
+            return
+        self.visual_map_active = True
+        self.camera_sim_label.configure(text="MAPEAMENTO VISUAL · processando arquivo gravado em worker")
+        calibration = self.odometry.calibration
+
+        def process_video():
+            capture = cv2.VideoCapture(path)
+            if not capture.isOpened():
+                self._put_latest_message(self.visual_map_messages,
+                                         ("error", "arquivo de vídeo não pôde ser aberto"))
+                self.visual_map_active = False
+                return
+            fps = capture.get(cv2.CAP_PROP_FPS)
+            fps = fps if math.isfinite(fps) and fps >= 1 else 20.0
+            stride = max(1, round(fps / 8))
+            estimator = VisualOdometry(calibration)
+            mapper = IncrementalVisualMapper(estimator, keyframe_distance=.6,
+                                             relative_step_units=.08)
+            index = processed = 0
+            error = None
+            try:
+                while True:
+                    ok, frame = capture.read()
+                    if not ok:
+                        break
+                    if index % stride == 0:
+                        frame = cv2.resize(frame, calibration.image_size)
+                        mapper.process(frame, index / fps, source="RECORDED")
+                        processed += 1
+                    index += 1
+            except Exception as exc:
+                error = f"{type(exc).__name__}: {exc}"
+            finally:
+                capture.release()
+            if error:
+                self._put_latest_message(self.visual_map_messages, ("error", error))
+            else:
+                self._put_latest_message(self.visual_map_messages,
+                                         ("done", mapper, {"frames": index, "processed": processed,
+                                                           "stride": stride, "source": "RECORDED"}))
+            self.visual_map_active = False
+
+        threading.Thread(target=process_video, name="aero-visual-map-worker", daemon=True).start()
+
+    def export_visual_map(self):
+        if not self.visual_mapper or not self.visual_mapper.trajectory:
+            self._log("Nenhum mapa visual gravado disponível")
+            return
+        path = filedialog.asksaveasfilename(title="Exportar mapa visual relativo",
+                                            defaultextension=".json",
+                                            filetypes=(("JSON", "*.json"),))
+        if path:
+            self.visual_mapper.export(path)
+            self.visual_mapper.export_csv(Path(path).with_suffix(".csv"))
+            self._log(f"Mapa visual relativo exportado em JSON/CSV: {path} · escala desconhecida")
 
     def _update_values(self, state):
         speed = math.sqrt(sum(v * v for v in state.velocity))
@@ -1121,6 +1278,28 @@ class AeroControlCenter:
                                outline=AMBER, fill="#392d1c", width=2)
             canvas.create_text(ox, oy - radius - 9, text="OBSTÁCULO VIRTUAL", fill=AMBER,
                                font=("DejaVu Sans", 7, "bold"))
+        if len(self.visual_map_points) > 1:
+            inset_x, inset_y, inset_w, inset_h = width - 245, 18, 224, 132
+            canvas.create_rectangle(inset_x, inset_y, inset_x + inset_w, inset_y + inset_h,
+                                    fill="#101c28", outline="#41556a")
+            canvas.create_text(inset_x + 8, inset_y + 6,
+                               text="VO RELATIVA · ESCALA DESCONHECIDA", anchor="nw",
+                               fill="#ca9bff", font=("DejaVu Sans", 7, "bold"))
+            sampled = self.visual_map_points[::max(1, len(self.visual_map_points) // 300)]
+            xs, ys = [point[0] for point in sampled], [point[1] for point in sampled]
+            low_x, high_x = min(xs), max(xs)
+            low_y, high_y = min(ys), max(ys)
+            scale = min((inset_w - 24) / max(1e-6, high_x - low_x),
+                        (inset_h - 32) / max(1e-6, high_y - low_y))
+            coords = []
+            for x, y, _ in sampled:
+                coords.extend((inset_x + 12 + (x - low_x) * scale,
+                               inset_y + 22 + (high_y - y) * scale))
+            if len(coords) >= 4:
+                canvas.create_line(*coords, fill="#ca9bff", width=2, smooth=True)
+            canvas.create_text(inset_x + 8, inset_y + inset_h - 5,
+                               text="origem relativa", anchor="sw", fill=MUTED,
+                               font=("DejaVu Sans", 7))
         path = self.mission.samples if self.mission else ()
         if path:
             coords = []
@@ -1195,6 +1374,22 @@ class AeroControlCenter:
     def _tick(self):
         if not self.root.winfo_exists():
             return
+        while True:
+            try:
+                map_message = self.visual_map_messages.get_nowait()
+            except queue.Empty:
+                break
+            if map_message[0] == "error":
+                self.camera_sim_label.configure(text="MAPA VISUAL · falha no arquivo")
+                self._log(f"Mapeamento visual offline: {map_message[1]}")
+            else:
+                _, self.visual_mapper, stats = map_message
+                self.visual_map_points = [sample.pose for sample in self.visual_mapper.trajectory]
+                self.camera_sim_label.configure(
+                    text=(f"MAPA VISUAL GRAVADO · {stats['processed']}/{stats['frames']} quadros · "
+                          f"{len(self.visual_mapper.keyframes)} keyframes · escala desconhecida"))
+                self._log("Mapa visual atualizado no inset VO relativa; estimativa sem escala métrica")
+                self._draw_scene()
         while True:
             try:
                 kind, payload = self.mission_messages.get_nowait()

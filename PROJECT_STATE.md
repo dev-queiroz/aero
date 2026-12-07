@@ -3,6 +3,29 @@
 Atualizado: 2026-12-07
 Base da Fase 03: commit `c585529` em `main`. A seção da Fase 02 abaixo preserva o histórico anterior.
 
+## Fase 05 — navegação visual e mapeamento
+
+Base da implementação: commit `683b732`; evidências, comandos, parâmetros e protocolo de bancada sem hélices em [`FASE05_NAVIGATION.md`](FASE05_NAVIGATION.md). Implementação permanece experimental e sem caminho de comando físico.
+
+- `aero_visual_odometry.py` reforça LK com verificação forward/backward e trata resultados KNN ORB sem par; Essential matrix/RANSAC continuam emitindo movimento relativo e rejeitando confiança baixa.
+- `aero_visual_navigation.py` implementa integração incremental, keyframes com memória limitada, perda/recuperação de referência, relocalização ORB/RANSAC com recusa de candidatos ambíguos e exportação JSON/CSV. Coordenadas/escala do mapa permanecem arbitrárias; alinhamento Sim(3) do avaliador é somente offline.
+- `aero_visual_markers.py` oferece detecção ArUco/AprilTag, distância somente quando intrínsecos e dimensão conhecida são fornecidos e indicação de plataforma por IDs selecionados. Câmera inferior só fornece deslocamento métrico quando recebe altura de referência.
+- `aero_depth.py` e `aero_depth_eval.py` executam modelo MiDaS v2.1 small local em CPU; saída é inversa/profundidade relativa e não distância. Peso opcional verificado por SHA-256 fica fora do Git. `aero_path_planning.py` calcula A* 3D e `aero_control.py` executa replanejamento por segmento somente no simulador.
+- `aero_camera_degradation.py` modela perfil frontal 640×480/22 FPS e inferior 240×320/15 FPS, compressão, blur, iluminação, perdas e latência configuráveis. Câmeras alternam serialmente, sem pressupor simultaneidade. A interface exibe mapa e sugestões de assistência sem transmissão. Captura X11 real [phase5-control-center.png](resultados/control-center/phase5-control-center.png), 1920×1080; o indicador da janela afirma “SIMULAÇÃO LOCAL · MOTORES BLOQUEADOS”.
+- Avaliação TUM `freiburg1_xyz`: VO nativo 76/80 pares aceitos (rotação mediana/P90 1,948°/6,518°, direção 15,194°/117,165°); degradação frontal 69/84 (1,569°/6,385°, direção 11,564°/109,468°); inferior 51/80 (3,051°/8,991°, direção 24,754°/91,229°). Há erros de direção extremos e redução de cobertura: ainda não é adequado a navegação sem referência externa/failsafe. CPU ~100% de um núcleo em todos os ensaios. FPS do algoritmo: 33,20 nativo, 37,68 frontal, 142,41 inferior; latência de algoritmo inferior decorre da imagem 240×320 e não é a latência de captura (perfil simulado médio 138,6 ms).
+- Mapeador stride 10: 81 quadros com pose associada, 32 keyframes, 9 perdas e 6 recuperações, 31 relocalizações após rejeição de ambiguidades. ATE Sim(3)-alinhado mediano/P90 0,155/0,281 m é apenas avaliação ajustada com ground truth; a pose exportada segue em escala arbitrária. Latência mediana/P90 101,6/217,3 ms; 8,58 FPS; CPU ~100%. Textura repetitiva ainda tem risco de falsa relocalização.
+- MiDaS medido em 24 quadros TUM com a configuração final de quatro threads: Spearman da profundidade inversa relativa 0,841; RMSE alinhado em domínio normalizado 0,106; latência mediana/P95 35,1/41,9 ms; 18,20 FPS ponta-a-ponta; CPU agregado 305%; pico RSS do processo 1056,7 MB incluindo carregamento. Saída não tem unidade métrica. Medições ficam em `phase5-depth-current.json` (dataset local ignorado).
+- `aero_path_eval.py`: avaliação reproduzível de 100 sementes, quatro obstáculos esféricos por cenário: 100 caminhos livres validados, 0 sem caminho, 0 inválidos; comprimento médio 3,040 m; 2,70 waypoints médios; 1,614 s, 61,94 cenários/s. Métrica verifica geometria planejada em simulação, não evita obstáculos físicos.
+- Regressão final X11/Linux: `DISPLAY=:1 ./.aero-venv/bin/python -m unittest discover -q` — **112 testes passaram**; `compileall` e `git diff --check` passaram. Não houve voo, comando de motor, alteração de rede ou compra. Teste físico, Windows PowerShell e câmeras do T6 não estão disponíveis nesta máquina; sequência de experimentos passivos (motores desabilitados, hélices removidas) foi preparada no documento Fase 05.
+
+### Fila técnica atualizada
+
+1. Resolver falsos fechamentos/erro direcional de VO com validação em sequências adicionais e referências independentes; manter rejeição de baixa confiança e escala relativa enquanto não houver referência.
+2. Orçar latência de VO, mapeamento e MiDaS para executar fora da thread da interface no hardware-alvo; benchmark atual satura CPU da bancada.
+3. No acesso supervisionado ao T6, coletar as evidências passivas do protocolo em `FASE05_NAVIGATION.md`, sem habilitar motores; testar calibração e perfil serial das câmeras.
+4. Validar desvio A* com cenários de obstáculos variados e cobrir regressões de missão/replanejamento; executar ensaio físico somente após processo de segurança separado e autorização apropriada.
+5. Medir no Windows instalação/assistente/captura após os testes offline; scripts de rede continuam sem execução automática e sem alteração nesta bancada.
+
 ## Fase 04 — integração e confiabilidade
 
 Base de código desta continuação: commit `e32478f`. Evidências detalhadas, parâmetros e limitações em [`FASE04_RELIABILITY.md`](FASE04_RELIABILITY.md).

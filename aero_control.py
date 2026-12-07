@@ -1,16 +1,29 @@
 """Application core separating simulated control, telemetry, storage, and transports."""
 
 import json
+import math
 import threading
 import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
 
 from aero_mission import CinematicPlanner
+from aero_path_planning import plan_around_obstacles
 from aero_flight_intelligence import FlightIntelligence
 from aero_simulation import AdvancedSimulator, SimCommand, SimConfig
 from aero_transport import LoopbackTransport, PhysicalTransport
+
+
+@dataclass(frozen=True)
+class ReplannedMissionResult:
+    completed: bool
+    final_position: tuple[float, float, float]
+    replan_count: int
+    planned_paths: tuple[tuple[tuple[float, float, float], ...], ...]
+    segment_results: tuple
+    source: str = "SIMULATED"
 
 
 class SafetyBoundary:
@@ -156,6 +169,61 @@ class ControlRuntime:
                                                "collision": result.collision,
                                                "communication_failed": result.communication_failed})
         return result
+
+    def execute_replanned(self, goals, *, obstacle_provider=None, progress=None,
+                          resolution=0.2, clearance=0.35):
+        """Plan each remaining leg from current simulator state around current virtual obstacles."""
+        SafetyBoundary.validate_mode(self.mode)
+        if self.simulator.emergency_latched:
+            raise RuntimeError("simulated emergency stop is latched")
+        goals = tuple(tuple(float(value) for value in point) for point in goals)
+        if not goals:
+            raise ValueError("at least one simulated goal is required")
+        paths, results = [], []
+        self.cancel_event.clear()
+        for target in goals:
+            for _ in range(1000):
+                start = tuple(self.simulator.position)
+                if math.dist(start, target) <= .3:
+                    break
+                if obstacle_provider is None:
+                    obstacles = self.simulator.config.obstacles
+                else:
+                    obstacles = tuple(obstacle_provider(self.simulator.time_s, start, target))
+                    self.simulator.config = replace(self.simulator.config, obstacles=obstacles)
+                path = plan_around_obstacles(start, target, obstacles,
+                                             resolution=resolution, clearance=clearance)
+                paths.append(path)
+                # Stop at one validated polyline waypoint, then ask for the current
+                # obstacle set again. This creates receding-horizon re-planning.
+                next_goal = path[1] if len(path) > 2 else target
+                leg = (start, next_goal)
+                distance = math.dist(*leg)
+                mission = self.planner.plan("waypoint", target=next_goal,
+                                            duration_s=max(1.0, distance / self.planner.max_speed * 2),
+                                            waypoints=leg)
+                SafetyBoundary.validate_mission(mission)
+                self.events.emit("simulated_route_replanned", {"goal": target,
+                                                                "next_waypoint": next_goal,
+                                                                "waypoints": len(path),
+                                                                "time_s": self.simulator.time_s})
+                segment = self.simulator.execute(mission.samples, progress=progress,
+                                                  cancel_event=self.cancel_event)
+                results.append(segment)
+                self.last_state = segment.telemetry[-1] if segment.telemetry else self.last_state
+                if not segment.completed:
+                    break
+            else:
+                raise RuntimeError("simulated receding-horizon planner exceeded 1000 replans")
+            if results and not results[-1].completed:
+                break
+        completed = (len(results) > 0 and all(item.completed for item in results) and
+                     math.dist(tuple(self.simulator.position), goals[-1]) <= .35)
+        final_position = tuple(self.simulator.position)
+        self.events.emit("simulated_replan_finished", {"completed": completed,
+                                                         "replans": len(paths)})
+        return ReplannedMissionResult(completed, final_position, len(paths), tuple(paths),
+                                      tuple(results))
 
     def begin_mission(self):
         if self.simulator.emergency_latched:

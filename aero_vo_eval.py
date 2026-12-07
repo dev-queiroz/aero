@@ -12,7 +12,12 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
-from time import perf_counter
+import random
+import time
+
+from aero_camera_degradation import (CAMERA_PROFILES, CameraDegradation,
+                                     simulate_degradation)
+from aero_visual_navigation import IncrementalVisualMapper
 
 import cv2
 import numpy as np
@@ -87,6 +92,60 @@ def load_groundtruth(path: Path) -> list[GroundTruthPose]:
     return poses
 
 
+def resample_frames_for_camera(frames: list[RgbFrame], fps: float) -> list[RgbFrame]:
+    """Choose recorded frames at the nearest available timestamps for a virtual FPS."""
+    if not frames or not np.isfinite(fps) or fps <= 0:
+        raise ValueError("camera FPS and frame list must be valid")
+    times = [frame.timestamp for frame in frames]
+    selected, previous_index = [], -1
+    target = times[0]
+    while target <= times[-1] + 1e-9:
+        index = bisect_left(times, target)
+        candidates = frames[max(0, index - 1):min(len(frames), index + 1)]
+        candidate = min(candidates, key=lambda item: abs(item.timestamp - target))
+        frame_index = bisect_left(times, candidate.timestamp)
+        if frame_index > previous_index:
+            selected.append(candidate)
+            previous_index = frame_index
+        target += 1 / fps
+    return selected
+
+
+def _profile_settings(profile, degraded):
+    if profile == "native":
+        return None, None
+    if profile not in CAMERA_PROFILES:
+        raise ValueError("camera profile must be native, front, or bottom")
+    if not degraded:
+        return CAMERA_PROFILES[profile], CameraDegradation(jpeg_quality=100,
+                                                            latency_min_ms=0,
+                                                            latency_max_ms=0)
+    if profile == "front":
+        settings = CameraDegradation(jpeg_quality=48, motion_blur_px=3, brightness=.58,
+                                     drop_probability=.08, latency_min_ms=35,
+                                     latency_max_ms=150)
+    else:
+        settings = CameraDegradation(jpeg_quality=45, motion_blur_px=5, brightness=.48,
+                                     drop_probability=.12, latency_min_ms=55,
+                                     latency_max_ms=210)
+    return CAMERA_PROFILES[profile], settings
+
+
+def _prepare_eval_frame(path, profile, settings, seed, frame_index):
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise ValueError(f"cannot decode RGB frame {path}")
+    if profile is None:
+        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), 0.0, False
+    prepared = simulate_degradation(image, settings, seed=seed + frame_index,
+                                    timestamp_s=0, profile=profile.name)
+    rng = random.Random(seed + 1_000_003 + frame_index)
+    latency = rng.uniform(settings.latency_min_ms, settings.latency_max_ms)
+    if prepared is None:
+        return None, latency, True
+    return cv2.cvtColor(prepared, cv2.COLOR_BGR2GRAY), latency, False
+
+
 def match_pose(poses: list[GroundTruthPose], timestamp: float,
                max_offset_s: float = 0.02) -> GroundTruthPose | None:
     if not np.isfinite(timestamp) or not np.isfinite(max_offset_s) or max_offset_s < 0:
@@ -131,6 +190,101 @@ def rotation_error_deg(estimated: np.ndarray, ground_truth: np.ndarray) -> float
     return float(np.degrees(np.arccos(cosine)))
 
 
+def align_similarity(source, target):
+    """Best-fit scale/rotation/translation for evaluation only (monocular scale stays unknown)."""
+    source = np.asarray(source, dtype=np.float64)
+    target = np.asarray(target, dtype=np.float64)
+    if source.shape != target.shape or source.ndim != 2 or source.shape[1] != 3 or len(source) < 3:
+        raise ValueError("similarity alignment requires at least three paired XYZ points")
+    if not np.isfinite(source).all() or not np.isfinite(target).all():
+        raise ValueError("similarity alignment points must be finite")
+    source_mean, target_mean = source.mean(axis=0), target.mean(axis=0)
+    source_centered, target_centered = source - source_mean, target - target_mean
+    variance = float(np.sum(source_centered ** 2) / len(source))
+    if variance < 1e-12:
+        raise ValueError("estimated trajectory has no spatial variance")
+    covariance = target_centered.T @ source_centered / len(source)
+    left, singular, right_t = np.linalg.svd(covariance)
+    correction = np.eye(3)
+    correction[2, 2] = np.linalg.det(left @ right_t)
+    rotation = left @ correction @ right_t
+    scale = float(np.trace(np.diag(singular) @ correction) / variance)
+    translation = target_mean - scale * rotation @ source_mean
+    aligned = (scale * rotation @ source.T).T + translation
+    return aligned, scale, rotation, translation
+
+
+def evaluate_visual_mapping(dataset: Path, stride: int = 10,
+                            max_offset_s: float = 0.02) -> dict:
+    """Evaluate integrated unit-scale mapping against TUM camera poses by Sim(3) ATE."""
+    dataset = Path(dataset)
+    if stride < 1 or max_offset_s < 0:
+        raise ValueError("stride must be positive and timestamp tolerance non-negative")
+    frames = load_rgb_index(dataset / "rgb.txt")
+    poses = load_groundtruth(dataset / "groundtruth.txt")
+    selected = frames[::stride]
+    if selected[-1] != frames[-1]:
+        selected.append(frames[-1])
+    cv2.setNumThreads(1)
+    cv2.setRNGSeed(7)
+    intrinsic = np.array([[525., 0., 319.5], [0., 525., 239.5], [0., 0., 1.]])
+    estimator = VisualOdometry(CameraCalibration(intrinsic, np.zeros((5, 1)), (640, 480)))
+    mapper = IncrementalVisualMapper(estimator, keyframe_distance=.75,
+                                     relative_step_units=.1,
+                                     place_min_inliers=20, place_min_frame_gap=10)
+    reference_points, estimated_points, offsets = [], [], []
+    latencies = []
+    cpu_start, wall_start = time.process_time(), time.perf_counter()
+    frame_index = 0
+    for frame_record in selected:
+        reference = match_pose(poses, frame_record.timestamp, max_offset_s)
+        if reference is None:
+            continue
+        image = cv2.imread(str(frame_record.path), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            raise ValueError(f"cannot decode RGB frame {frame_record.path}")
+        started = time.perf_counter()
+        sample = mapper.process(image, frame_record.timestamp, source="RECORDED")
+        elapsed = (time.perf_counter() - started) * 1000
+        if frame_index > 0:
+            latencies.append(elapsed)
+        frame_index += 1
+        estimated_points.append(sample.pose)
+        reference_points.append(reference.position)
+        offsets.append((reference.timestamp - frame_record.timestamp) * 1000)
+    if len(estimated_points) < 3:
+        raise ValueError("at least three timestamp-associated mapper poses are required")
+    aligned, scale, _rotation, _translation = align_similarity(estimated_points, reference_points)
+    errors = np.linalg.norm(aligned - np.asarray(reference_points), axis=1)
+    wall_elapsed = time.perf_counter() - wall_start
+    cpu_elapsed = time.process_time() - cpu_start
+    return {"dataset": "TUM RGB-D freiburg1_xyz RGB + pose ground truth",
+            "source": "RECORDED", "map_coordinates": "relative arbitrary units",
+            "map_scale_metric": False, "absolute_position_output": False,
+            "evaluation_alignment": "best-fit 7-DoF similarity (scale/rotation/translation)",
+            "alignment_scale_for_evaluation_only": scale,
+            "stride_frames": stride, "input_frames": len(selected),
+            "groundtruth_associated_frames": len(reference_points),
+            "keyframes": len(mapper.keyframes),
+            "visual_reference_losses": sum(not item.reference_available for item in mapper.trajectory),
+            "visual_reference_recoveries": sum(item.reference_recovered for item in mapper.trajectory),
+            "place_relocalizations": sum(item.relocalized_to is not None for item in mapper.trajectory),
+            "map_ate_after_similarity_alignment_m_reference_only": summarize_errors(errors),
+            "groundtruth_time_offset_ms": summarize_errors(offsets),
+            "latency_ms": summarize_errors(latencies) if latencies else None,
+            "fps_observed": len(reference_points) / wall_elapsed,
+            "cpu_percent_total": 100 * cpu_elapsed / max(wall_elapsed, 1e-9),
+            "opencv_threads": 1, "opencv_version": cv2.__version__,
+            "scale_note": "alignment is for offline evaluation; emitted map remains unscaled",
+            "trajectory": [{"timestamp_s": sample.timestamp_s,
+                            "estimated_relative_xyz": list(sample.pose),
+                            "confidence": sample.confidence,
+                            "reference_available": sample.reference_available,
+                            "reference_recovered": sample.reference_recovered,
+                            "relocalized_to": sample.relocalized_to}
+                           for sample in mapper.trajectory]}
+
+
 def summarize_errors(values) -> dict[str, float]:
     array = np.asarray(list(values), dtype=np.float64)
     if not array.size:
@@ -147,7 +301,8 @@ def summarize_errors(values) -> dict[str, float]:
 
 
 def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
-             min_baseline_m: float = 0.01) -> dict:
+             min_baseline_m: float = 0.01, profile="native", degraded=False,
+             camera_seed=7) -> dict:
     dataset = Path(dataset)
     if stride < 1 or max_offset_s < 0 or min_baseline_m < 0:
         raise ValueError("stride, timestamp tolerance and baseline must be non-negative")
@@ -158,19 +313,32 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
             raise FileNotFoundError(frame.path)
     cv2.setNumThreads(1)
     cv2.setRNGSeed(7)
+    camera_profile, degradation = _profile_settings(profile, degraded)
     # Official TUM recommendation for already registered RGB images: ROS default.
     intrinsic = np.array([[525., 0., 319.5], [0., 525., 239.5], [0., 0., 1.]])
-    calibration = CameraCalibration(intrinsic, np.zeros((5, 1)), (640, 480))
+    selected_source = (resample_frames_for_camera(frames, camera_profile.fps)
+                       if camera_profile else frames)
+    if camera_profile:
+        width, height = camera_profile.resolution
+        intrinsic[0, :] *= width / 640
+        intrinsic[1, :] *= height / 480
+    else:
+        width, height = 640, 480
+    calibration = CameraCalibration(intrinsic, np.zeros((5, 1)), (width, height))
     estimator = VisualOdometry(calibration)
-    selected = frames[::stride]
-    if selected[-1] != frames[-1]:
-        selected.append(frames[-1])
+    selected = selected_source[::stride]
+    if selected[-1] != selected_source[-1]:
+        selected.append(selected_source[-1])
     records = []
     rotation_errors = []
     direction_errors = []
     accepted = 0
     associated = 0
-    previous = None
+    frame_indices = {item.path: index for index, item in enumerate(frames)}
+    prepared_cache = {}
+    algorithm_cpu_start, wall_start = time.process_time(), time.perf_counter()
+    simulated_latencies = []
+    dropped_frames = 0
     for old, new in zip(selected, selected[1:]):
         old_gt = match_pose(poses, old.timestamp, max_offset_s)
         new_gt = match_pose(poses, new.timestamp, max_offset_s)
@@ -179,17 +347,26 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
                             "valid": False, "reason": "groundtruth_timestamp_unmatched"})
             continue
         associated += 1
-        if previous is None or previous[0] != old.path:
-            old_image = cv2.imread(str(old.path), cv2.IMREAD_GRAYSCALE)
-        else:
-            old_image = previous[1]
-        new_image = cv2.imread(str(new.path), cv2.IMREAD_GRAYSCALE)
-        if old_image is None or new_image is None:
-            raise ValueError(f"cannot decode RGB frames {old.path} and {new.path}")
-        previous = new.path, new_image
-        started = perf_counter()
+        if old.path not in prepared_cache:
+            prepared_cache[old.path] = _prepare_eval_frame(
+                old.path, camera_profile, degradation, camera_seed, frame_indices[old.path])
+        if new.path not in prepared_cache:
+            prepared_cache[new.path] = _prepare_eval_frame(
+                new.path, camera_profile, degradation, camera_seed, frame_indices[new.path])
+        old_image, old_delay, old_dropped = prepared_cache[old.path]
+        new_image, new_delay, new_dropped = prepared_cache[new.path]
+        simulated_latencies.append((old_delay + new_delay) / 2)
+        if old_dropped or new_dropped:
+            dropped_frames += int(old_dropped) + int(new_dropped)
+            records.append({"start_s": old.timestamp, "end_s": new.timestamp,
+                            "valid": False, "reason": "simulated_camera_frame_loss",
+                            "simulated_capture_latency_ms": round((old_delay + new_delay) / 2, 3)})
+            prepared_cache = {new.path: prepared_cache[new.path]}
+            continue
+        prepared_cache = {new.path: prepared_cache[new.path]}
+        started = time.perf_counter()
         estimate = estimator.estimate(old_image, new_image, source="RECORDED")
-        latency_ms = (perf_counter() - started) * 1000
+        latency_ms = (time.perf_counter() - started) * 1000
         gt_rotation, gt_direction, baseline = camera_motion_from_poses(old_gt, new_gt)
         record = {
             "start_s": old.timestamp, "end_s": new.timestamp,
@@ -200,6 +377,7 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
             "matches": estimate.matches, "inliers": estimate.inliers,
             "confidence": round(estimate.confidence, 6),
             "latency_ms": round(latency_ms, 3),
+            "simulated_capture_latency_ms": round((old_delay + new_delay) / 2, 3),
         }
         if estimate.valid:
             accepted += 1
@@ -215,6 +393,13 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
                 record["direction_reason"] = "baseline_below_threshold"
         records.append(record)
     latencies = [item["latency_ms"] for item in records if "latency_ms" in item]
+    elapsed = time.perf_counter() - wall_start
+    cpu_seconds = time.process_time() - algorithm_cpu_start
+    if camera_profile:
+        fps = camera_profile.fps
+        compression = degradation.jpeg_quality
+    else:
+        fps, compression = 30, None
     return {
         "dataset": "TUM RGB-D freiburg1_xyz RGB PNG + groundtruth",
         "source": "RECORDED",
@@ -229,7 +414,15 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
         ],
         "parameters": {"stride": stride, "max_gt_offset_s": max_offset_s,
                        "min_direction_baseline_m": min_baseline_m, "opencv_rng_seed": 7,
-                       "opencv_threads": 1, "opencv_version": cv2.__version__},
+                       "opencv_threads": 1, "opencv_version": cv2.__version__,
+                       "camera_profile": profile, "camera_nominal_fps": fps,
+                       "camera_resolution": [width, height], "degradation_enabled": bool(degraded),
+                       "jpeg_quality": compression,
+                       "motion_blur_kernel_px": degradation.motion_blur_px if degraded and degradation else 0,
+                       "brightness_factor": degradation.brightness if degraded and degradation else 1.0,
+                       "frame_drop_probability": degradation.drop_probability if degraded and degradation else 0.0,
+                       "latency_range_ms": [degradation.latency_min_ms, degradation.latency_max_ms]
+                       if degradation else [0, 0], "camera_seed": camera_seed},
         "inputs": {"rgb_index_sha256": sha256((dataset / "rgb.txt").read_bytes()).hexdigest(),
                    "groundtruth_sha256": sha256((dataset / "groundtruth.txt").read_bytes()).hexdigest(),
                    "rgb_frames": len(frames), "gt_poses": len(poses)},
@@ -240,6 +433,13 @@ def evaluate(dataset: Path, stride: int = 10, max_offset_s: float = 0.02,
         "relative_rotation_error_deg": summarize_errors(rotation_errors) if rotation_errors else None,
         "relative_direction_error_deg": summarize_errors(direction_errors) if direction_errors else None,
         "vo_latency_ms": summarize_errors(latencies) if latencies else None,
+        "simulated_capture_latency_ms": summarize_errors(simulated_latencies)
+        if simulated_latencies else None,
+        "camera_frames_dropped_in_evaluated_pairs": dropped_frames,
+        "algorithm_fps_observed": len(latencies) / (sum(latencies) / 1000)
+        if latencies and sum(latencies) else 0.0,
+        "evaluation_wall_seconds": elapsed,
+        "evaluation_cpu_percent_total": 100 * cpu_seconds / max(elapsed, 1e-9),
         "pairs": records,
     }
 
@@ -251,14 +451,21 @@ def main():
     parser.add_argument("--stride", type=int, default=10)
     parser.add_argument("--max-gt-offset", type=float, default=0.02)
     parser.add_argument("--min-baseline", type=float, default=0.01)
+    parser.add_argument("--profile", choices=("native", "front", "bottom"), default="native")
+    parser.add_argument("--degraded", action="store_true",
+                        help="inject JPEG, blur, low light, packet loss, and capture latency")
+    parser.add_argument("--camera-seed", type=int, default=7)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
     report = evaluate(arguments.dataset, arguments.stride, arguments.max_gt_offset,
-                      arguments.min_baseline)
+                      arguments.min_baseline, arguments.profile, arguments.degraded,
+                      arguments.camera_seed)
     arguments.output.parent.mkdir(parents=True, exist_ok=True)
     arguments.output.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps({key: report[key] for key in
-                      ("counts", "relative_rotation_error_deg", "relative_direction_error_deg", "vo_latency_ms")},
+                      ("counts", "relative_rotation_error_deg", "relative_direction_error_deg",
+                       "vo_latency_ms", "simulated_capture_latency_ms",
+                       "algorithm_fps_observed", "evaluation_cpu_percent_total")},
                      indent=2))
 
 

@@ -7,10 +7,41 @@ import numpy as np
 from aero_vo_eval import (
     angular_error_deg, camera_motion_from_poses, load_groundtruth,
     load_rgb_index, match_pose, rotation_error_deg, summarize_errors,
+    resample_frames_for_camera, _prepare_eval_frame, _profile_settings,
+    align_similarity,
 )
 
 
 class VisualOdometryEvaluationTests(unittest.TestCase):
+    def test_similarity_alignment_reports_arbitrary_scale_map_in_ground_truth_frame(self):
+        truth = np.array([[0., 0, 0], [1., 0, 0], [1., 2, 0], [0., 2, 1]])
+        estimate = (truth - np.array([4., -2., 1.])) / 3.5
+        aligned, scale, _rotation, _translation = align_similarity(estimate, truth)
+        np.testing.assert_allclose(aligned, truth, atol=1e-8)
+        self.assertAlmostEqual(scale, 3.5)
+
+    def test_camera_profile_resamples_to_nominal_capture_rate(self):
+        from aero_vo_eval import RgbFrame
+        frames = [RgbFrame(index / 30, Path(str(index))) for index in range(31)]
+        front = resample_frames_for_camera(frames, 22)
+        bottom = resample_frames_for_camera(frames, 15)
+        self.assertGreater(len(front), len(bottom))
+        self.assertEqual(front[0].path, frames[0].path)
+        self.assertEqual(bottom[0].path, frames[0].path)
+        self.assertAlmostEqual(np.median(np.diff([item.timestamp for item in bottom])), 1/15, delta=.01)
+
+    def test_degraded_profile_applies_bottom_camera_dimensions_and_capture_latency(self):
+        import cv2
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "image.png"
+            cv2.imwrite(str(path), np.full((480, 640, 3), 180, np.uint8))
+            profile, settings = _profile_settings("bottom", True)
+            image, latency_ms, dropped = _prepare_eval_frame(path, profile, settings, 7, 2)
+            self.assertEqual(image.shape, (320, 240))
+            self.assertGreaterEqual(latency_ms, 55)
+            self.assertLessEqual(latency_ms, 210)
+            self.assertFalse(dropped)
+
     def test_groundtruth_and_rgb_index_are_time_sorted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

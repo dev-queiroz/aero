@@ -19,6 +19,17 @@ class ControlCenterIntegrationTests(unittest.TestCase):
         self.app = AeroControlCenter(self.root)
         self.root.update()
 
+    def test_t6_camera_simulation_alternates_single_stream_without_hardware(self):
+        app = self.app
+        self.assertEqual(app.camera_channel.camera, "front")
+        app.toggle_simulated_camera()
+        self.assertEqual(app.camera_channel.camera, "bottom")
+        self.assertFalse(app.camera_channel.simultaneous)
+        front, bottom = app._camera_frames()
+        self.assertIn("CÂMERA INFERIOR", str(app.camera_sim_label.cget("text")))
+        self.assertEqual(front.shape[:2], (180, 320))
+        self.assertEqual(bottom.shape[:2], (180, 320))
+
     def tearDown(self):
         if hasattr(self, "app"):
             self.app.close()

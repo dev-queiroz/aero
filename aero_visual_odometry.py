@@ -90,7 +90,12 @@ class VisualOdometry:
         moved, status, _ = cv2.calcOpticalFlowPyrLK(old, new, points, None)
         if moved is None or status is None:
             return FlowEstimate(False, (0.0, 0.0), 0.0, len(points), 0)
-        mask = status.ravel() == 1
+        returned, returned_status, _ = cv2.calcOpticalFlowPyrLK(new, old, moved, None)
+        if returned is None or returned_status is None:
+            return FlowEstimate(False, (0.0, 0.0), 0.0, len(points), 0)
+        round_trip = np.linalg.norm(points.reshape(-1, 2) - returned.reshape(-1, 2), axis=1)
+        mask = ((status.ravel() == 1) & (returned_status.ravel() == 1) &
+                np.isfinite(round_trip) & (round_trip <= 1.5))
         source, target = points[mask], moved[mask]
         if len(source) < 8:
             return FlowEstimate(False, (0.0, 0.0), len(source) / 300, len(points), len(source))
@@ -117,7 +122,8 @@ class VisualOdometry:
         if desc_a is None or desc_b is None:
             return self._invalid("insufficient_features", source=source)
         pairs = self.matcher.knnMatch(desc_a, desc_b, k=2)
-        matches = [first for first, second in pairs if first.distance < 0.75 * second.distance]
+        matches = [pair[0] for pair in pairs if len(pair) == 2 and
+                   pair[0].distance < 0.75 * pair[1].distance]
         if len(matches) < self.min_inliers:
             return self._invalid("insufficient_matches", len(matches), source)
         points_a = np.float64([key_a[item.queryIdx].pt for item in matches])
