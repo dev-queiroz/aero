@@ -10,10 +10,15 @@ MODELOS = Path(__file__).parent / "modelos"
 
 
 class Yolox:
-    def __init__(self):
-        self.labels = (MODELOS / "coco.names").read_text(encoding="utf-8").splitlines()
-        self.net = cv2.dnn.readNetFromONNX(str(MODELOS / "yolox_tiny.onnx"))
-        self.size = 416
+    def __init__(self, model_dir=MODELOS):
+        model_dir = Path(model_dir)
+        self.labels = (model_dir / "coco.names").read_text(encoding="utf-8").splitlines()
+        model = model_dir / "object_detection_yolox_2022nov_int8bq.onnx"
+        if not model.is_file():
+            model = model_dir / "yolox_tiny.onnx"
+        self.net = cv2.dnn.readNetFromONNX(str(model))
+        self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+        self.size = 640 if model.name.startswith("object_detection_yolox") else 416
         grids, strides = [], []
         for stride in (8, 16, 32):
             space = np.arange(self.size // stride)

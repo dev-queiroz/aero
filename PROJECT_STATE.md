@@ -1,79 +1,58 @@
-# AERO project state
+# Estado do projeto AERO
 
-Updated: 2026-12-07
+Atualizado: 2026-12-07
+Base desta fase: commit `f38ec8e` (trabalho local derivado diretamente dele).
 
-## Repository and evidence
+## Repositório e histórico
 
-- Repository: `main`, synchronized with `origin/main` at `7910131` before this work.
-- History available in this checkout: one commit; no tags or additional project docs.
-- No `resultados/`, model weights, prior captures, or test reports are present in this checkout.
-- `AERO-STUDIO.md` records earlier tests on Windows with T6 JPEG captures and saved
-  Studio evidence, but those source files are ignored and unavailable here. Treat those
-  as documented history, not independently reproduced evidence from this Linux session.
-- The current machine has Ethernet and no Wi-Fi adapter; no direct drone or physical
-  validation was possible or attempted.
+- Branch `main`; o checkout começou limpo e sincronizado com `origin/main` em `f38ec8e`.
+- O histórico disponível até a base tem um commit principal e sem tags. A documentação e os testes existentes foram lidos antes de alterar o projeto.
+- `AERO-STUDIO.md` registra experiências Windows anteriores com capturas T6; os arquivos de evidência antigos não estavam disponíveis neste checkout e esses resultados não foram repetidos.
+- Bancada Linux com Ethernet, sem adaptador Wi-Fi e sem ligação ao drone. Não houve teste físico nem alteração na configuração de rede do host.
+- `AGENTS.md` contém a diretriz permanente de desenvolvimento contínuo solicitada.
 
-## Existing implementation
+## Funcionalidades preservadas (anteriores à Fase 02)
 
-- `aero.py`: receive-only UDP capture, PCAP/PCAPNG parsing, JPEG extraction, event and
-  stream summaries.
-- `aero_bancada.py`, `aero_dinamica.py`, `inventario_aero.py`: offline traffic auditing,
-  capture stability statistics, and unit inventory.
-- `simulador_aero.py`: synthetic UDP video/profile traffic and fragment-loss scenario.
-- `studio_visao.py`, `aero_studio.py`: OpenCV image stabilization, YOLOX ONNX detection
-  and simple overlap tracking, video recording, and Windows Tk UI. Local ONNX/labels are
-  intentionally untracked and absent here.
-- PowerShell tools provide Windows capture, Studio startup, and reversible network
-  configuration. No network changes were run in this session.
-- Existing protocol handling is for video/camera commands only. There is no real flight
-  control implementation in the documented Studio flow.
+- `aero.py`, `aero_bancada.py`, `aero_dinamica.py`, `inventario_aero.py`: captura/análise receive-only, parsing PCAP/PCAPNG, extração de JPEG, auditoria de eventos e estatísticas.
+- `simulador_aero.py`: cenários sintéticos de vídeo/fragments.
+- `aero_voo.py`: rota XYZ didática com vento e fusão simples de altitude; não é física validada.
+- `aero_recon.py`: triangulação experimental estéreo para pontos e matrizes de projeção informados.
+- `studio_visao.py`, `aero_studio.py`, ferramentas PowerShell e `lab-usb`: estabilização OpenCV, detecção ONNX, UI/ingestão existentes e experiências de captura/rede. A rota de vídeo ao vivo é um recurso existente do Studio antigo; o Control Center novo não abre câmera ou socket.
 
-## New in this session
+## Fase 02 implementada
 
-- `aero_voo.py`: deterministic point-mass XYZ waypoint simulation with bounded altitude
-  and horizontal route inputs, constant wind acceleration, feedback correction, and
-  JSON trajectory output. A small complementary estimator fuses supplied barometer and
-  vision altitude values. This is a synthetic educational model, not validated flight
-  physics or an onboard state estimator.
-- `aero_recon.py`: experimental stereo triangulation from matched image coordinates and
-  supplied calibrated projection matrices, with reprojection-error and behind-camera
-  checks. Synthetic projections are validated; actual camera calibration and matching
-  are not implemented.
-- Linux compatibility fix: UDP fixture uses Windows exclusive bind where available and
-  retains Linux's default exclusive bind behavior.
-- Tests cover windy 3D route completion, route altitude bounds, synthetic altitude
-  fusion, stereo triangulation, optical stabilization under a known image translation,
-  and absence of a motor actuation API. Automated tests do not establish physical safety
-  or field performance.
+- `aero_control_center.py`: cockpit Tkinter multiplataforma com ambiente 3D isométrico, drone, obstáculo e rota, câmeras sintéticas frontal/inferior ou vídeo gravado, telemetria identificada como sintética, confiança, link simulado, bateria, controle manual simulado, gravação, edição e execução de waypoints, oito modos cinematográficos, histórico, eventos e métricas de processo. Não oferece operação física.
+- `aero_simulation.py`: estado 6DoF (XYZ/velocidade + roll/pitch/yaw e taxas angulares), inércia diagonal, arrasto linear, vento constante/gusts, ruído gaussiano, deriva randômica, atraso e perda de pacotes, falha de comunicação com corte de comandos, obstáculo e consumo estimado de bateria.
+- `aero_mission.py`: hover, waypoint, orbit, reveal, dronie, follow, flyover, panorama; amostragem suave, limite de velocidade e exportação JSON.
+- `aero_visual_odometry.py`: calibração/undistortion, fluxo óptico, ORB, correspondência, Essential matrix/RANSAC e recoverPose. Recusa fontes live, rejeita baixa confiança e não afirma escala métrica ou localização absoluta.
+- `aero_perception.py`: detecção/rastreamento e enquadramento cinematográfico simulado para dados simulados ou arquivos selecionados; latência/FPS; proíbe fonte live. `studio_visao.py` aceita OpenCV Zoo YOLOX quantizado e backend CPU.
+- `aero_control.py`, `aero_transport.py`: eventos, persistência de missões, gravador sintético, runtime local e fronteira de segurança. O adaptador físico sempre falha fechado; simulador não abre sockets.
+- `baixar_modelo_objetos.py`: download opt-in e hash-check do modelo gratuito OpenCV Zoo para a pasta ignorada `modelos/`. Pesos não são versionados.
+- `diagnosticar_rede_windows.ps1`: inventário somente leitura. `restaurar_rede_windows.ps1`: restauração explícita a partir de snapshot. Nenhum script foi executado nesta máquina Linux.
 
-## Pending work
+### Aproximações e limites do simulador
 
-- 3D interactive visualization and richer aerodynamic model; calibrate only against
-  measured data when field data becomes available.
-- Optical position/altitude estimation from real camera sequences and uncertainty
-  reporting. Current altitude fusion accepts supplied estimates; it does not derive
-  pose from pixels.
-- Synthetic video fixtures and tests for OpenCV stabilization, detector categories,
-  and tracking. The current environment lacks local YOLO model assets.
-- Experimental 3D reconstruction and evaluation against known synthetic geometry.
-- Cross-platform control-station UI; current Studio and live capture launcher target
-  Windows and need a separate Linux usability pass.
-- Windows network scripts still need execution on the Windows laptop. The scripts are
-  present and include snapshot/restore behavior, but this checkout does not prove their
-  safety on the target machine.
-- Hardware, camera-lens, live streaming, and all physical performance validation require
-  later field testing. Do not enable motor actuation as part of offline work.
+O translacional usa força como entrada no referencial do corpo transformada para o mundo, massa pontual, gravidade fixa, arrasto linear isotrópico e integração explícita semi-implícita. Rotação usa eixos Euler, inércia diagonal e torque sem acoplamento giroscópico. Vento constante e rajadas senoidais são perturbações arbitrárias, não campo atmosférico. Ruído do sensor é gaussiano independente; deriva é passeio aleatório com incremento escalado pela raiz de dt. Latência é fila determinística; perda de pacote é Bernoulli e falha abrupta é um tempo configurado. Obstáculos são esferas sem resposta de contato elaborada. Bateria é um percentual linear heurístico por segundo e esforço; não é modelo eletroquímico. Controlador PID simplificado, solo z=0 e colisão binária também não modelam um multirrotor real. Confiança é um índice heurístico, não probabilidade calibrada.
 
-## Test evidence from this session
+## Evidências verificadas nesta sessão Linux
 
-- `./.aero-venv/bin/python -m unittest -v`: 16 tests passed, including the prior PCAP,
-  UDP fixture, and statistics tests. Dependencies were installed only in ignored
-  `.aero-venv/` from `requirements.txt`.
-- `simulador_aero.py scenario` ran on Linux: 23 synthetic frames, 21 reconstructed,
-  with the expected two deliberately omitted fragments/frames; median synthetic receive
-  latency measured 1.90 ms for this local run. These are loopback measurements only.
-- `aero_voo.py` completed its synthetic route in 7.2 s of simulated time with 0.123 m
-  final error under configured wind acceleration.
-- OpenCV optical stabilization was exercised on synthetic translated frames; no drone
-  footage was available here.
-- Windows-only PowerShell checks cannot be executed on this Linux host.
+- `./.aero-venv/bin/python -m unittest discover -v`: **34 testes passaram**, inclusive testes preexistentes de PCAP, UDP, estatística, estabilização e rota, e casos novos de simulação, visão, integração, transporte fail-closed, rede Windows e modelo CPU.
+- `javac`/`java` também executaram `lab-usb/UdpPacketTest.java`: checksum IPv4, endereços/portas sintéticos, payload e validação passaram. `baixar_modelo_objetos.py` revalidou os dois hashes locais sem baixar novamente.
+- Oito modos cinematográficos executaram completamente em simulação com rajadas, ruído, deriva, latência, perda e obstáculo; limites de rota/força, perda de confiança, colisão e falha de comunicação são testados. Nada disso é evidência de voo.
+- A repetição documentada gerou `resultados/control-center/phase2-simulation-report.json`: 8/8 modos completos sob o perfil acima, sem colisão/falha; 1.849 subpassos no total. O arquivo é local/ignorado pelo Git.
+- Dataset TUM RGB-D `freiburg1_xyz`, somente AVI RGB, decodificado: 798/798 quadros, 640×480, 30 FPS. Fluxo óptico mediano de confiança 0,190 em 79 pares amostrados; ORB/RANSAC válido em 75/79. Sem associação temporal ao ground truth, sem comparação de erro, escala métrica ou posição absoluta. Detalhes, hashes e licenças em `DATASETS.md`.
+- YOLOX INT8 OpenCV Zoo em CPU no mesmo clipe: 27 inferências, latência mediana 283,49 ms, p95 289,87 ms, 168 detecções somadas. É somente benchmark de processamento; não valida precisão. Inferência em quadro sintético vazio teve zero detecções.
+- Screenshot real da UI Linux: `resultados/control-center/control-center-linux.png` (ignorado pelo Git), 1540×970; mostra painéis, eventos e histórico. Uma missão hover acionada pela própria UI completou e registrou eventos de início/fim com fonte SIMULATED. O detector no painel é amostrado a 1 FPS para limitar o custo e mostra FPS/latência.
+- Durante uma execução UI de 7 s (incluindo inicialização, carregamento local do modelo e hover), CPU média do processo foi 36,2% de um núcleo e RSS máximo 233,3 MB. Esses são números desta bancada e incluem o aquecimento do processo; não são metas ou dados de hardware embarcado.
+- A estação abriu e executou em X11 (`DISPLAY=:1`). O screenshot documenta o estado visual, não voo.
+- `test_capturar.ps1`, validação PowerShell e restauração Windows não podem ser executados neste Linux. Sem logs do laptop, não é possível determinar a causa histórica da perda de internet.
+
+## Pendências priorizadas por dependência técnica
+
+1. Revisar usabilidade da UI sob resolução menor, scroll/escala e documentação de instalação multiplataforma.
+2. Capturar sequência visual rotulada e associar timestamps/ground truth para avaliação quantitativa da odometria; escala requer referência externa.
+3. Medir detector em conjunto de teste com direitos verificados e anotações apropriadas; avaliação atual não fornece precisão/recall.
+4. Executar scripts de diagnóstico/restauração no Windows em cópia de teste com snapshots; confirmar a conectividade antes/depois sem alterar permanentemente DNS/DHCP/gateway/métricas.
+5. Executar `PLANO_TESTE_CAMPO.md` para câmera e rede passivas, com hélices removidas em bancada energizada. Não implementar ou habilitar motor físico nesta etapa.
+
+A fila depende de evidências e acessos, sem datas artificiais. Cada resultado futuro deve ser registrado com procedimento e arquivo de evidência.
