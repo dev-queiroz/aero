@@ -1,10 +1,10 @@
 # AERO
 
-Ferramentas offline e receive-only de análise de vídeo/rede, simulação didática e visão computacional local para AERO/T6. A implementação de referência para voos nesta fase é exclusivamente simulada. O AERO Control Center não abre câmera ao vivo, não usa rede e não aciona motores físicos.
+Ferramentas offline de análise de vídeo/rede, simulação didática e visão computacional local para AERO/T6. A referência para voo continua exclusivamente simulada. O Control Center aceita vídeo sintético e gravado e oferece uma sessão opt-in de vídeo T6 por Android/ADB USB, restrita a UDP/8080; não expõe telemetria de voo nem comandos de motor.
 
 ## Control Center Linux/Windows
 
-Requer Python 3.10+ com Tkinter instalado pelo sistema e dependências de `requirements.txt`. No Linux Debian/Ubuntu, instale o pacote Tk do Python pelo gerenciador da distribuição se necessário. Não é preciso baixar modelo para abrir a UI: sem os arquivos de modelo ela mantém câmeras sintéticas e informa que YOLOX está indisponível.
+Requer Python 3.10+ com Tkinter instalado pelo sistema e dependências de `requirements.txt`. No Linux Debian/Ubuntu, instale o pacote Tk do Python pelo gerenciador da distribuição se necessário. Para abrir a UI não é preciso baixar modelos: sem os arquivos locais, ela mantém câmeras sintéticas e informa que YOLOX está indisponível. Com o ambiente já configurado, inicie com `./.aero-venv/bin/python aero_control_center.py`.
 
 ```sh
 python -m venv .aero-venv
@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 python aero_control_center.py
 ```
 
-No Windows PowerShell use `py -3 -m venv .aero-venv`, `.\.aero-venv\Scripts\python.exe -m pip install -r requirements.txt` e `.\.aero-venv\Scripts\python.exe aero_control_center.py`. O fluxo experimental de ingestão recebe arquivos gravados, não abre câmera/dispositivo. A UI separa dados sintéticos de vídeo selecionado.
+No Windows PowerShell use `py -3 -m venv .aero-venv`, `.\.aero-venv\Scripts\python.exe -m pip install -r requirements.txt` e `.\.aero-venv\Scripts\python.exe aero_control_center.py`. A UI separa dados sintéticos, arquivos locais, webcam selecionada e vídeo T6 real. No Linux, o caminho T6 é opt-in via Android/ADB USB e restringe a ponte a Bv/By/Bw e UDP/8080; não oferece comandos físicos de voo. Procedimento e métricas em [AERO-STUDIO.md](AERO-STUDIO.md).
 
 O ambiente 3D aceita clique para inserir waypoint, rolagem para zoom e arraste com botão direito para rotação e inclinação. O editor permite alterar, excluir e reordenar pontos; alterações invalidam o plano anterior. A aba Gráficos mostra altitude, velocidade, bateria, erro espacial em relação ao plano e confiança visual. “Executar SIM”, “Assistência” e “Emergência SIM” atuam somente no simulador. “Configurar SIM” ajusta vento, rajadas, sensores, obstáculos, latência, perda/falha de comunicação e gravação; aplicar reinicia apenas a simulação local.
 
@@ -41,4 +41,4 @@ O código `studio_visao.py` mantém a estabilização óptica existente; reconst
 python -m unittest discover -v
 ```
 
-`test_capturar.ps1` é exclusivo Windows. Teste futuro passivo de câmera/rede e critérios de aprovação estão em [PLANO_TESTE_CAMPO.md](PLANO_TESTE_CAMPO.md). Nesta fase não se conecta ao drone nem se habilitam motores.
+`test_capturar.ps1` é exclusivo Windows. Os resultados físicos somente de vídeo, seus limites e a fila pendente estão em [PROJECT_STATE.md](PROJECT_STATE.md) e [FASE07_VIDEO_REAL.md](FASE07_VIDEO_REAL.md). Nenhum motor foi acionado; não há controle físico de voo habilitado.

@@ -1,7 +1,24 @@
 # Estado do projeto AERO
 
-Atualizado: 2026-12-07
-Base desta sessão: commit `1a426af` em `main`. As seções das fases anteriores preservam o histórico.
+Atualizado: 2026-12-08
+Base do checkpoint: commit `6309de3` em `main`. As seções das fases anteriores preservam o histórico.
+
+## Fase 08 — validação física prolongada de vídeo (2026-12-08)
+
+Evidências e classificação em [`FASE07_VIDEO_REAL.md`](FASE07_VIDEO_REAL.md). A ponte Android→USB→Linux recebeu vídeo real do T6 em duas sessões contínuas de 60 s: perfil 640×480, **22,09 FPS**, gap P95 49,95 ms; perfil 240×320, **15,21 FPS**, gap P95 110,8 ms. Dez alternâncias consecutivas chegaram à resolução oposta em **0,542–0,900 s**. Dois MP4 com tempo normalizado pelos timestamps de chegada foram totalmente decodificados: 1.201 quadros/60,05 s cada. Nenhum JPEG inválido; timestamp óptico de captura e perdas UDP não podem ser calculados com o protocolo atualmente validado.
+
+- A interface do Control Center exibiu o vídeo físico Android USB, sem telemetria de voo, e mostra “T6 VIDEO SEM SINAL” após 2 s sem quadro. Screenshot real em X11 1920×1080 está local/ignorado para não publicar imagem privada.
+- YOLOX, NanoDet e AprilTag 36h11 executaram em um quadro físico. Não houve alvo/marcador anotado; uma amostra anterior teve duas caixas NanoDet “laptop” sem laptop visível. Percepção segue **PARCIALMENTE FUNCIONAL**, sem precisão física demonstrada.
+- Inferência medida: YOLOX 135,42 ms, NanoDet 24,87 ms, AprilTag 1,48 ms. Coletor de mídia em CPU: 14,38% de um núcleo/123,3 MB pico RSS em 640×480 e 3,09%/123,3 MB em 240×320.
+- Captura física posterior com NanoDet: piso 240×320 por 21 s, 15,38 FPS, 17,17 ms mediana; frontal 640×480 por 21 s, 18,28 FPS, 18,17 ms mediana. No enquadramento com o caderno, só 1/64 inferências chamou “book” (score 0,363); demais rótulos foram ausentes/incompatíveis e o track não persistiu. Nenhum AprilTag foi detectado. Evidências privadas locais em `resultados/t6-real/2026-12-08-{floor-last,front-last,front-notebook,front-notebook-last}.jpg`; percepção do caderno classificada **PARCIALMENTE FUNCIONAL**, sem validação de acurácia.
+- Regressão final `DISPLAY=:1 PYTHONPATH=. ./.aero-venv/bin/python -m unittest discover -q`: **143/144 passaram**. Falha reproduzida isoladamente em `test_minimum_window_keeps_media_visible_and_controls_scrollable`: `playback_button.winfo_ismapped()` retornou falso e toda a cadeia Tk estava não mapeada nesta execução X11. A captura manual do Control Center ao vivo foi bem-sucedida, mas o teste automatizado permanece pendente de diagnóstico. Sem alterações de código nesta sessão. Ethernet permaneceu em `enp5s0`; nenhuma rota/configuração de rede, firmware, canal de controle ou motor foi alterado/acionado. Sessões encerradas com `Bw`; ADB reverse está vazio.
+
+### Fila técnica prioritária
+
+1. Validar percepção com um objeto conhecido em boa luz e marcador AprilTag/ArUco de dimensão medida; gravar uma sequência curta para IDs/rastreamento. A odometria continua rejeitada até haver movimento manual conhecido e referência independente.
+2. Validar o significado do cabeçalho e sequência de fragmentos antes de quantificar perda UDP; obter referência temporal de captura para medir latência real. Investigar o único aviso de JPEG emitido durante uma alternância, apesar de zero rejeições.
+3. Identificar fisicamente qual lente corresponde a cada resolução; testar reconexão após interrupção apenas com vídeo, sem motor.
+4. Caracterizar controle e telemetria passivamente com documentação/capturas de laboratório. Manter o canal físico de motores bloqueado; qualquer ensaio energizado segue autorização específica separada.
 
 ## Fase 07 — estabilização do vídeo real T6 por Android USB (2026-12-07)
 
