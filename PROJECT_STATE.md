@@ -20,6 +20,17 @@ Evidências e classificação em [`FASE07_VIDEO_REAL.md`](FASE07_VIDEO_REAL.md).
 3. Identificar fisicamente qual lente corresponde a cada resolução; testar reconexão após interrupção apenas com vídeo, sem motor.
 4. Caracterizar controle e telemetria passivamente com documentação/capturas de laboratório. Manter o canal físico de motores bloqueado; qualquer ensaio energizado segue autorização específica separada.
 
+## Fase 09 — caracterização física do controle T6 (2026-12-08)
+
+- WiFi_CAM 6.2.2 foi analisado offline. No formato moderno de 20 bytes, `takeOneKeyFly()` define o bit 0 do byte 6; a sessão começa com quadro neutro. Ensaios físicos anteriores enviaram 10 quadros de throttle baixo (`0x26`) a 50 Hz, com e sem quadro neutro inicial. O proprietário observou luzes piscando ou fixas, **nenhum motor girou**; envio UDP sem erro não prova recepção pelo controlador.
+- Uma tentativa limitada de OneKeyFlight foi autorizada e reservada pelo app às 16:14; o marcador persistente existe. O proprietário observou **somente mudança das luzes**. O resultado do primeiro envio foi sobrescrito por duas tentativas bloqueadas, portanto a contagem dos quadros de flag e o quadro neutro final não são verificáveis. Não repetir esse comando nesta sessão. Logs e último estado observado ficam localmente em `resultados/t6-controle-lab/` (ignorado pelo Git).
+- Android confirma o pacote AERO sem serviço ativo após force-stop; o proprietário desligou o T6 e reportou que o SSID sumiu. Controle físico permanece **PARCIALMENTE FUNCIONAL / sem resposta de motor demonstrada**. Não há evidência de que throttle direto seja aceito ou de que OneKeyFlight tenha armado os ESCs.
+- A proteção do app agora reivindica atomicamente a tentativa única, bloqueia repetição pela interface, preserva o primeiro resultado e tenta enviar quadro neutro se ocorrer falha após algum quadro de flag. `ControlFrameTest` verifica checksums/quadro e a reivindicação única. Build `:lab-usb:testDebugUnitTest assembleDebug --offline` e execução direta do teste Java passaram; o conjunto Gradle não descobre testes JUnit e, por isso, o teste direto também foi executado.
+
+### Próxima ação de controle
+
+1. Não limpar o marcador OneKeyFlight nem reenviar o flag perdido. Fazer análise offline adicional da sequência de inicialização/estado de voo do WiFi_CAM e comparar com capturas isoladas. Qualquer novo ensaio físico deverá ter quadro/contagem preservados antes do envio e autorização específica; só avançar se um comando de bancada seguro e a interrupção independente estiverem demonstrados.
+
 ## Fase 07 — estabilização do vídeo real T6 por Android USB (2026-12-07)
 
 Base: `ae56d56`. Evidência detalhada, causa reproduzida, métricas e limitações em [`FASE07_VIDEO_REAL.md`](FASE07_VIDEO_REAL.md). As quatro hélices foram removidas; ensaios foram somente de vídeo/visão. Nenhum comando de voo/motor, firmware, roteador, firewall ou configuração de rede foi alterado. Ethernet permaneceu conectada.

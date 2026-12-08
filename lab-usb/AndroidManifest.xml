@@ -17,6 +17,8 @@
         </activity>
         <service android:name=".UdpBridgeService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <service android:name=".OneKeyFlightBenchService" android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
         <service android:name=".LabVpn" android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false">
             <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
