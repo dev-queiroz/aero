@@ -20,6 +20,8 @@ public final class ControlFrameTest {
                 (oneKeyFly[4] & 255) != 0x80 || (oneKeyFly[5] & 255) != 0x80 ||
                 (oneKeyFly[6] & 255) != 1 || (oneKeyFly[18] & 255) != 1)
             throw new AssertionError("one-key flight flag/checksum mismatch");
+        if (ControlFrame.ONE_KEY_FLAG_FRAMES != 51)
+            throw new AssertionError("vendor one-key action should remain flagged for 51 frames");
         try {
             File dir = new File(System.getProperty("java.io.tmpdir"), "aero-one-shot-test-" + System.nanoTime());
             File marker = new File(dir, "consumed");

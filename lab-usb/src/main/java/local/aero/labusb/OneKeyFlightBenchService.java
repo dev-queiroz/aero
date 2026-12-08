@@ -18,7 +18,8 @@ import java.nio.charset.StandardCharsets;
 /** One-shot test of the vendor takeOneKeyFly flag with neutral axes and a hard time bound. */
 public final class OneKeyFlightBenchService extends Service {
     private static final String TAG = "AERO-ONEKEY-TEST";
-    private static final int COUNT = 50;
+    // WiFi_CAM clears its one-key flag only after its counter becomes > 50.
+    private static final int COUNT = ControlFrame.ONE_KEY_FLAG_FRAMES;
     private static final long PERIOD_NS = 20_000_000L;
 
     @Override public int onStartCommand(Intent intent, int flags, int id) {
@@ -33,7 +34,7 @@ public final class OneKeyFlightBenchService extends Service {
     }
 
     private void sendOnce() {
-        File consumed = getFileStreamPath("one-key-flight-test-consumed");
+        File consumed = getFileStreamPath("one-key-flight-test-v2-consumed");
         DatagramSocket socket = null;
         int flagged = 0;
         boolean clearSent = false;
@@ -86,11 +87,11 @@ public final class OneKeyFlightBenchService extends Service {
             Log.e(TAG, "one-key test stopped after " + flagged + " flagged frames", error);
         }
         long elapsedMs = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000L;
-        String resultName = claimed ? "one-key-flight-test.json" :
-                "one-key-flight-test-blocked-" + System.currentTimeMillis() + ".json";
+        String resultName = claimed ? "one-key-flight-test-v2.json" :
+                "one-key-flight-test-v2-blocked-" + System.currentTimeMillis() + ".json";
         File resultFile = getFileStreamPath(resultName);
         if (claimed && resultFile.exists()) resultFile = getFileStreamPath(
-                "one-key-flight-test-extra-" + System.currentTimeMillis() + ".json");
+                "one-key-flight-test-v2-extra-" + System.currentTimeMillis() + ".json");
         try (FileOutputStream out = new FileOutputStream(resultFile, false)) {
             String record = "{\"flagged_frames\":" + flagged + ",\"clear_frame_sent\":" +
                     clearSent + ",\"elapsed_ms\":" + elapsedMs +

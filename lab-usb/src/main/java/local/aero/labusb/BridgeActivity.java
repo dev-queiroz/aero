@@ -28,10 +28,10 @@ public final class BridgeActivity extends Activity {
         panel.addView(stop);
         TextView separator = new TextView(this);
         separator.setText("\nENSAIO DE BANCADA • hélices removidas\n" +
-                "Destino fixo 192.168.4.153:8090 • eixos neutros • flag OneKeyFlight por até 1 s, seguida de quadro neutro.");
+                "Destino fixo 192.168.4.153:8090 • eixos neutros • sequência WiFi_CAM: 51 quadros OneKeyFlight/50 Hz e quadro neutro.");
         panel.addView(separator);
         Button fly = new Button(this);
-        fly.setText("Testar partida OneKeyFlight (até 1 s)");
+        fly.setText("Testar sequência OneKeyFlight (uma vez)");
         fly.setOnClickListener(view -> confirmOneKeyFlightTest());
         panel.addView(fly);
         setContentView(panel);
@@ -65,7 +65,7 @@ public final class BridgeActivity extends Activity {
     private void stopRelay() { stopService(new Intent(this, UdpBridgeService.class)); }
 
     private void confirmOneKeyFlightTest() {
-        if (getFileStreamPath("one-key-flight-test-consumed").exists()) {
+        if (getFileStreamPath("one-key-flight-test-v2-consumed").exists()) {
             new AlertDialog.Builder(this).setTitle("Ensaio já consumido")
                     .setMessage("A tentativa OneKeyFlight já foi reservada neste app. O AERO bloqueia repetições para evitar novo comando físico.")
                     .setPositiveButton("OK", null).show();
@@ -73,9 +73,7 @@ public final class BridgeActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("Teste OneKeyFlight de bancada")
-                .setMessage("O APK WiFi_CAM usa este flag para iniciar o voo. Com as hélices removidas, " +
-                        "o drone não pode decolar; os motores podem girar por até 1 segundo. " +
-                        "Eixos/throttle neutros, flag limpo ao final. Interruptor físico à mão.")
+                .setMessage("O APK WiFi_CAM mantém o flag por 51 quadros a 50 Hz. Este teste envia a mesma sequência com eixos neutros e limpa o flag com um quadro neutro. Os motores podem responder durante cerca de 1 segundo. Mantenha as quatro hélices removidas e o interruptor físico à mão.")
                 .setNegativeButton("Cancelar", (dialog, which) -> dialog.dismiss())
                 .setPositiveButton("Enviar uma vez", (dialog, which) -> {
                     startForegroundService(new Intent(this, OneKeyFlightBenchService.class));

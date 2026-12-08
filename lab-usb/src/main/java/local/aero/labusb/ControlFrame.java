@@ -2,6 +2,7 @@ package local.aero.labusb;
 
 /** One captured T6-vendor control frame, with only its tested low-throttle field set. */
 final class ControlFrame {
+    static final int ONE_KEY_FLAG_FRAMES = 51;
     private ControlFrame() {}
 
     static byte[] testPulse() {
